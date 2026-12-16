@@ -424,7 +424,10 @@ async function sendMessage() {
   try{
     await api('/messages',{method:'POST',data:{thread_id:threadId,type:'text',content,...payload},key:$('#compose-form').dataset.pendingKey});
     if(state.selected===threadId&&$('#message-text').value.trim()===content.trim()){composer.sent();$('#compose-form').dataset.pendingSignature='';}
-    await refresh();
+    // Show the sent message and unlock the composer right away; the full sync runs in the background.
+    composer.busy(false);
+    if(state.selected===threadId)void loadMessages(true).catch(()=>{});
+    void refresh().catch(()=>{});
   }catch(error){if(state.selected===threadId)$('#compose-error').textContent=error.message;else toast(error.message);}
   finally{composer.busy(false);}
 }
