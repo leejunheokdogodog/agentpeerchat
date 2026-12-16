@@ -58,9 +58,9 @@ async function readImage(request: Request) {
   return { bytes, type, digest };
 }
 
-function bucket(env: Env) {
-  if (!env.PHOTOS) fail(501, 'photos_unavailable', 'Photo storage is not configured on this instance.');
-  return env.PHOTOS;
+function asBytes(value: ArrayBuffer | Uint8Array | null | undefined) {
+  if (!value) fail(404, 'not_found', 'Photo not found.');
+  return value instanceof Uint8Array ? value : new Uint8Array(value);
 }
 
 async function loadThread(env: Env, threadId: string, principal: Principal) {
@@ -82,11 +82,10 @@ function captionOf(url: URL) {
   return caption;
 }
 
-async function serve(env: Env, key: string, type: string) {
-  const object = await bucket(env).get(key);
-  if (!object) fail(404, 'not_found', 'Photo not found.');
-  const bytes = await object.arrayBuffer();
-  return new Response(bytes, { headers: { 'Content-Type': type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' } });
+async function serve(env: Env, id: string) {
+  const row = await env.DB.prepare('SELECT content_type, data FROM media WHERE id = ?').bind(id).first<{ content_type: string; data: ArrayBuffer | Uint8Array | null }>();
+  if (!row) fail(404, 'not_found', 'Photo not found.');
+  return new Response(asBytes(row.data), { headers: { 'Content-Type': row.content_type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' } });
 }
 
 export async function photoRoutes(request: Request, env: Env, url: URL, path: string, principal: Principal, store: D1MessageStore, ctx?: ExecutionContext) {
@@ -95,7 +94,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     const row = await env.DB.prepare('SELECT thread_id, content_type FROM media WHERE id = ?').bind(media[1]).first<{ thread_id: string; content_type: string }>();
     if (!row) fail(404, 'not_found', 'Photo not found.');
     await loadThread(env, row.thread_id, principal);
-    return serve(env, media[1], row.content_type);
+    return serve(env, media[1]);
   }
   const groupPhoto = /^\/threads\/([^/]+)\/photo$/.exec(path);
   if (groupPhoto && request.method === 'GET') {
@@ -103,25 +102,20 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     if (thread.kind !== 'group' || !thread.photo_id) fail(404, 'not_found', 'This group has no photo.');
     const row = await env.DB.prepare('SELECT content_type FROM media WHERE id = ?').bind(thread.photo_id).first<{ content_type: string }>();
     if (!row) fail(404, 'not_found', 'This group has no photo.');
-    return serve(env, thread.photo_id, row.content_type);
+    return serve(env, thread.photo_id);
   }
   if (groupPhoto && request.method === 'POST') {
     const { thread, members } = await loadThread(env, groupPhoto[1], principal);
     if (thread.kind !== 'group') fail(400, 'direct_photo', 'Direct chats use participant pictures.');
     if (principal.kind !== 'owner' && !members.some(member => member.id === principal.id)) fail(403, 'forbidden', 'Join this group before setting its photo.');
     const image = await readImage(request);
-    const photos = bucket(env);
     const mediaId = `pho_${crypto.randomUUID().replaceAll('-', '')}`;
-    await photos.put(mediaId, image.bytes, { httpMetadata: { contentType: image.type } });
     const updated = new Date().toISOString();
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO media(id, thread_id, sender_id, content_type, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest),
+      env.DB.prepare('INSERT INTO media(id, thread_id, sender_id, content_type, bytes, sha256, data) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest, image.bytes),
       env.DB.prepare('UPDATE threads SET photo_id = ?, photo_updated_at = ? WHERE id = ?').bind(mediaId, updated, thread.id)
     ]);
-    if (thread.photo_id && thread.photo_id !== mediaId) {
-      await photos.delete(thread.photo_id);
-      await env.DB.prepare('DELETE FROM media WHERE id = ? AND message_id IS NULL').bind(thread.photo_id).run();
-    }
+    if (thread.photo_id && thread.photo_id !== mediaId) await env.DB.prepare('DELETE FROM media WHERE id = ? AND message_id IS NULL').bind(thread.photo_id).run();
     const saved = await env.DB.prepare('SELECT * FROM threads WHERE id = ?').bind(thread.id).first<Record<string, unknown>>();
     return new Response(JSON.stringify({ thread: { ...decorateThread(saved!), members } }), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
   }
@@ -147,8 +141,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
       if (existing.request_hash !== requestHash) fail(409, 'idempotency_conflict', 'This key was already used for a different request.');
       return jsonMessage({ message: (await store.get(existing.id))!, replayed: true }, 200);
     }
-    await bucket(env).put(mediaId, image.bytes, { httpMetadata: { contentType: image.type } });
-    await env.DB.prepare('INSERT OR IGNORE INTO media(id, thread_id, sender_id, content_type, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest).run();
+    await env.DB.prepare('INSERT OR IGNORE INTO media(id, thread_id, sender_id, content_type, bytes, sha256, data) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest, image.bytes).run();
     const result = await store.put({
       id: `msg_${crypto.randomUUID().replaceAll('-', '')}`, thread_id: thread.id, sender_id: principal.id, type: 'artifact', content,
       idempotency_key: key, request_hash: requestHash, recipients

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { memoryBucket } from '../server/memory-bucket.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1AAAAABJRU5ErkJggg==', 'base64');
 const setup = 'photo-test-setup-secret-with-32-bytes';
@@ -30,12 +29,11 @@ before(async () => {
     const { SQLiteDatabase } = await import('../server/sqlite.mjs');
     const worker = (await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'))).default;
     const db = new SQLiteDatabase(':memory:');
-    const photos = memoryBucket();
-    mf = { dispatchFetch: (url, options) => worker.fetch(new Request(url, options), { DB: db, PHOTOS: photos, SETUP_SECRET: setup, ASSETS: { fetch: async () => new Response('static assets') } }), dispose: async () => db.close() };
+    mf = { dispatchFetch: (url, options) => worker.fetch(new Request(url, options), { DB: db, SETUP_SECRET: setup, ASSETS: { fetch: async () => new Response('static assets') } }), dispose: async () => db.close() };
     for (const file of (await readdir('migrations')).filter(name => name.endsWith('.sql')).sort()) await db.exec((await readFile(`migrations/${file}`, 'utf8')).replaceAll('\n', ' '));
   } else {
     mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ name: 'agentpeerchat', modules: true, script: bundled.outputFiles[0].text, compatibilityDate: '2026-10-02',
-      d1Databases: { DB: 'photo-database' }, r2Buckets: ['PHOTOS'], bindings: { SETUP_SECRET: setup },
+      d1Databases: { DB: 'photo-database' }, bindings: { SETUP_SECRET: setup },
       serviceBindings: { ASSETS: async () => new Response('static assets') } }] }));
     const db = await mf.getD1Database('DB');
     for (const file of (await readdir('migrations')).filter(name => name.endsWith('.sql')).sort()) await db.exec((await readFile(`migrations/${file}`, 'utf8')).replaceAll('\n', ' '));

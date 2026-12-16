@@ -9,7 +9,7 @@ const root = new URL('../public/', import.meta.url).pathname;
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.md': 'text/plain', '.json': 'application/json' };
 const bundled = await build({ entryPoints: ['src/index.ts'], bundle: true, format: 'esm', platform: 'browser', write: false });
 const mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ name: 'agentpeerchat', modules: true, script: bundled.outputFiles[0].text, compatibilityDate: '2026-10-02',
-  d1Databases: { DB: 'photo-browser' }, r2Buckets: ['PHOTOS'], bindings: { SETUP_SECRET: 'photo-browser-setup-secret-32chars' },
+  d1Databases: { DB: 'photo-browser' }, bindings: { SETUP_SECRET: 'photo-browser-setup-secret-32chars' },
   serviceBindings: { ASSETS: async () => new Response('static', { status: 404 }) } }] }));
 const db = await mf.getD1Database('DB');
 for (const file of (await readdir('migrations')).filter(name => name.endsWith('.sql')).sort()) await db.exec((await readFile(`migrations/${file}`, 'utf8')).replaceAll('\n', ' '));
