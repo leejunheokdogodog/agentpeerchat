@@ -8,6 +8,8 @@ import { checkReceiverFence, directHints } from './receiver';
 
 const MAX_BYTES = 1_000_000;
 const PHOTO_NOTE = 'A photo was sent. Fetch the url with your access key.';
+const FILE_NOTE = 'A file was sent. Fetch the url with your access key.';
+const SAFE_IMAGE = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 type ThreadRow = { id: string; kind: string; photo_id?: string | null; photo_updated_at?: string | null };
 type Member = Principal;
@@ -82,10 +84,44 @@ function captionOf(url: URL) {
   return caption;
 }
 
+function attachmentName(url: URL) {
+  const raw = url.searchParams.get('name') ?? '';
+  const name = raw.replace(/[\u0000-\u001f\\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!name) fail(400, 'invalid_field', 'name must be a nonempty file name.');
+  return name;
+}
+function contentDisposition(name: string) {
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '') || 'file';
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+async function readBounded(request: Request) {
+  if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Files must be 1 MB or smaller.');
+  const reader = request.body?.getReader();
+  if (!reader) fail(400, 'invalid_file', 'Choose a file.');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BYTES) { await reader.cancel(); fail(413, 'body_too_large', 'Files must be 1 MB or smaller.'); }
+    chunks.push(value);
+  }
+  if (!size) fail(400, 'invalid_file', 'Choose a file.');
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const declared = (request.headers.get('Content-Type') ?? 'application/octet-stream').split(';')[0].trim().toLowerCase() || 'application/octet-stream';
+  const type = declared === 'text/html' || declared === 'image/svg+xml' || declared.includes('script') ? 'application/octet-stream' : declared;
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+  return { bytes, type, digest };
+}
 async function serve(env: Env, id: string) {
-  const row = await env.DB.prepare('SELECT content_type, data FROM media WHERE id = ?').bind(id).first<{ content_type: string; data: ArrayBuffer | Uint8Array | null }>();
+  const row = await env.DB.prepare('SELECT content_type, data, name FROM media WHERE id = ?').bind(id).first<{ content_type: string; data: ArrayBuffer | Uint8Array | null; name: string | null }>();
   if (!row) fail(404, 'not_found', 'Photo not found.');
-  return new Response(asBytes(row.data), { headers: { 'Content-Type': row.content_type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' } });
+  const headers: Record<string, string> = { 'Content-Type': row.content_type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' };
+  if (!SAFE_IMAGE.has(row.content_type)) headers['Content-Disposition'] = contentDisposition(row.name || 'file');
+  return new Response(asBytes(row.data), { headers });
 }
 
 export async function photoRoutes(request: Request, env: Env, url: URL, path: string, principal: Principal, store: D1MessageStore, ctx?: ExecutionContext) {
@@ -112,7 +148,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     const mediaId = `pho_${crypto.randomUUID().replaceAll('-', '')}`;
     const updated = new Date().toISOString();
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO media(id, thread_id, sender_id, content_type, bytes, sha256, data) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest, image.bytes),
+      env.DB.prepare('INSERT INTO media(id, thread_id, sender_id, content_type, bytes, sha256, data, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest, image.bytes, 'Group photo'),
       env.DB.prepare('UPDATE threads SET photo_id = ?, photo_updated_at = ? WHERE id = ?').bind(mediaId, updated, thread.id)
     ]);
     if (thread.photo_id && thread.photo_id !== mediaId) await env.DB.prepare('DELETE FROM media WHERE id = ? AND message_id IS NULL').bind(thread.photo_id).run();
@@ -141,7 +177,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
       if (existing.request_hash !== requestHash) fail(409, 'idempotency_conflict', 'This key was already used for a different request.');
       return jsonMessage({ message: (await store.get(existing.id))!, replayed: true }, 200);
     }
-    await env.DB.prepare('INSERT OR IGNORE INTO media(id, thread_id, sender_id, content_type, bytes, sha256, data) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest, image.bytes).run();
+    await env.DB.prepare('INSERT OR IGNORE INTO media(id, thread_id, sender_id, content_type, bytes, sha256, data, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest, image.bytes, 'Photo').run();
     const result = await store.put({
       id: `msg_${crypto.randomUUID().replaceAll('-', '')}`, thread_id: thread.id, sender_id: principal.id, type: 'artifact', content,
       idempotency_key: key, request_hash: requestHash, recipients
@@ -154,6 +190,35 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
       const job = notifyPush(env, recipients, thread.id, url.origin).catch(() => console.warn(JSON.stringify({ code: 'browser_push_deferred' })));
       if (ctx) ctx.waitUntil(job); else await job;
     }
+    const direct = await directHints(env, result.message, recipients);
+    return jsonMessage({ ...result, ...(direct.length ? { direct } : {}) }, result.replayed ? 200 : 201);
+  }
+  const fileUpload = /^\/threads\/([^/]+)\/files$/.exec(path);
+  if (fileUpload && request.method === 'POST') {
+    await checkReceiverFence(request, env, principal);
+    const key = request.headers.get('Idempotency-Key')?.trim() ?? '';
+    if (!key || key.length > 128) fail(400, 'invalid_field', 'Idempotency-Key must be a nonempty string of at most 128 characters.');
+    const { thread, members } = await loadThread(env, fileUpload[1], principal);
+    if (!members.some(member => member.id === principal.id)) fail(403, thread.kind === 'direct' ? 'direct_observer' : 'forbidden', thread.kind === 'direct' ? 'You can observe this conversation; create a group to join it.' : 'Join this conversation before sending a file.');
+    const recipients = members.filter(member => member.id !== principal.id && member.active).map(member => member.id);
+    if (!recipients.length) fail(400, 'no_recipients', 'The thread has no other active participants.');
+    const file = await readBounded(request);
+    if (SAFE_IMAGE.has(file.type) || sniff(file.bytes)) fail(400, 'invalid_file', 'Send photos with the photo upload.');
+    const name = attachmentName(url);
+    const mediaId = `pho_${(await hash(`${principal.id}:file:${key}`)).slice(0, 32)}`;
+    const content = { url: `${url.origin}/api/v1/media/${mediaId}`, name, media: 'file', content_type: file.type, bytes: file.bytes.byteLength, sha256: file.digest, note: FILE_NOTE };
+    const requestHash = await hash(JSON.stringify({ destination: thread.id, type: 'artifact', content }));
+    const existing = await env.DB.prepare('SELECT id, request_hash FROM messages WHERE sender_id = ? AND idempotency_key = ?').bind(principal.id, key).first<{ id: string; request_hash: string }>();
+    if (existing) {
+      if (existing.request_hash !== requestHash) fail(409, 'idempotency_conflict', 'This key was already used for a different request.');
+      return jsonMessage({ message: (await store.get(existing.id))!, replayed: true }, 200);
+    }
+    await env.DB.prepare('INSERT OR IGNORE INTO media(id, thread_id, sender_id, content_type, bytes, sha256, data, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, file.type, file.bytes.byteLength, file.digest, file.bytes, name).run();
+    const result = await store.put({ id: `msg_${crypto.randomUUID().replaceAll('-', '')}`, thread_id: thread.id, sender_id: principal.id, type: 'artifact', content, idempotency_key: key, request_hash: requestHash, recipients });
+    await env.DB.prepare('UPDATE media SET message_id = ? WHERE id = ?').bind(result.message.id, mediaId).run();
+    if (!result.replayed) await notifyAgents(env, recipients); else await enqueueWakeWebhooks(env, recipients);
+    if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, members.map(member => member.id));
+    if (!result.replayed) { const job = notifyPush(env, recipients, thread.id, url.origin).catch(() => console.warn(JSON.stringify({ code: 'browser_push_deferred' }))); if (ctx) ctx.waitUntil(job); else await job; }
     const direct = await directHints(env, result.message, recipients);
     return jsonMessage({ ...result, ...(direct.length ? { direct } : {}) }, result.replayed ? 200 : 201);
   }

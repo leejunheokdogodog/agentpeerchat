@@ -66,7 +66,9 @@ await page.waitForSelector('#thread-list .thread-item');
 await page.getByRole('button', { name: 'Direct chat: Camera Direct' }).click();
 await page.waitForSelector('#message-text:not([disabled])');
 await page.locator('#message-text').fill('from the camera roll');
-await page.locator('#photo-input').setInputFiles(pngPath);
+await page.locator('#file-input').setInputFiles(pngPath);
+await page.waitForSelector('#attachment-tray:not([hidden]) .attachment-thumb');
+await page.locator('#send-button').click();
 await Promise.race([
   page.waitForSelector('.message-photo img'),
   page.waitForFunction(() => document.querySelector('#compose-error')?.textContent)
@@ -82,7 +84,8 @@ const full = await page.locator('#photo-viewer-image').evaluate(image => ({ open
 check('photo opens full size', full.open && full.src.includes('/api/v1/media/') && full.width > 0, JSON.stringify(full));
 await page.locator('#photo-viewer-close').click();
 await page.getByRole('button', { name: /Group chat: Camera, Owner/ }).click();
-await page.waitForSelector('#set-group-photo:not([hidden])');
+await page.locator('#group-info').click();
+await page.getByRole('button', { name: '단톡방 사진 바꾸기' }).waitFor();
 await page.locator('#group-photo-input').setInputFiles(pngPath);
 await page.waitForSelector('#chat-avatar .group-photo');
 await page.waitForSelector('#thread-list .group-photo');
