@@ -78,3 +78,6 @@ html{height:var(--app-height,100dvh);overscroll-behavior:none}body{overscroll-be
 .workspace-nav .nav-tooltip{display:none!important}
 .workspace-nav .nav-label{display:block;font-size:10px;font-weight:600;line-height:1.2}
 }
+
+/* The message field grows without script-driven page reflow on every keystroke. */
+#message-text{field-sizing:content;max-height:160px}

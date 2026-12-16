@@ -32,5 +32,15 @@
         "MailboxHub"
       ]
     }
-  ]
+  ],
+  "previews": {
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "NOTIFICATIONS",
+          "class_name": "MailboxHub"
+        }
+      ]
+    }
+  }
 }

@@ -417,7 +417,7 @@ async function sendMessage() {
   composer.save();composer.busy(true);$('#compose-error').textContent='';
   try{
     await api('/messages',{method:'POST',data:{thread_id:threadId,type:'text',content,...payload},key:$('#compose-form').dataset.pendingKey});
-    if(state.selected===threadId&&$('#message-text').value===content&&JSON.stringify(composer.payload())===JSON.stringify(payload)){composer.sent();$('#compose-form').dataset.pendingSignature='';}
+    if(state.selected===threadId&&$('#message-text').value.trim()===content.trim()){composer.sent();$('#compose-form').dataset.pendingSignature='';}
     await refresh();
   }catch(error){if(state.selected===threadId)$('#compose-error').textContent=error.message;else toast(error.message);}
   finally{composer.busy(false);}
