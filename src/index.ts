@@ -12,6 +12,7 @@ import pkg from '../package.json';
 import {receiverRoutes,checkReceiverFence,directHints} from './receiver';
 import { enqueueWakeWebhooks } from './wake-webhook';
 import { wakeRoutes } from './wake-routes';
+import { decorateThread, photoRoutes } from './photos';
 
 const json = (data: unknown, status = 200, headers: HeadersInit = {}) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }
@@ -124,6 +125,8 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const ownerLoginResponse = await ownerLoginAgent(request, env, path, p, identity.tokenId, identity.tokenKind);
   if (ownerLoginResponse) return ownerLoginResponse;
   const store = new D1MessageStore(env.DB), method = request.method;
+  const photoResponse = await photoRoutes(request, env, url, path, p, store, ctx);
+  if (photoResponse) return photoResponse;
   const receiverResponse=await receiverRoutes(request,env,path,p);if(receiverResponse)return receiverResponse;
   const wakeResponse = await wakeRoutes(request, env, path, p); if (wakeResponse) return wakeResponse;
   if(path==='/messages'&&method==='POST'||/^\/messages\/[^/]+\/ack$/.test(path)&&method==='POST')await checkReceiverFence(request,env,p);
@@ -310,7 +313,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     ]);
     await notifyAgents(env, members.filter(member => member !== p.id));
     const threadMembersList = await threadMembers(env, threadId);
-    return json({ thread: { ...viewerTitle(await threadAccess(env, threadId, p), threadMembersList, p.id), members: threadMembersList } }, 201);
+    return json({ thread: { ...decorateThread(viewerTitle(await threadAccess(env, threadId, p), threadMembersList, p.id) as Record<string, unknown>), members: threadMembersList } }, 201);
   }
   if (path === '/threads' && method === 'GET') {
     const { after, limit } = pagination(url);
@@ -321,7 +324,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       (SELECT json_object('type', m.type, 'content', json(m.content), 'sender_id', m.sender_id, 'created_at', m.created_at) FROM messages m WHERE m.seq = t.last_message_seq) AS last_message
       FROM threads t WHERE t.rowid > ? ${p.kind === 'agent' ? 'AND EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = t.id AND tm.principal_id = ?)' : ''}
       ORDER BY t.rowid ASC LIMIT ?`).bind(after, ...(p.kind === 'agent' ? [p.id] : []), limit + 1).all<{ cursor: number; last_message: string | null }>();
-    const items = results.slice(0, limit).map(row => { const item = { ...row, last_message: row.last_message ? JSON.parse(row.last_message) : null, participants: JSON.parse((row as unknown as { participants: string }).participants) }; return viewerTitle(item, item.participants, p.id); });
+    const items = results.slice(0, limit).map(row => { const item = { ...row, last_message: row.last_message ? JSON.parse(row.last_message) : null, participants: JSON.parse((row as unknown as { participants: string }).participants) }; return decorateThread(viewerTitle(item, item.participants, p.id) as Record<string, unknown>); });
     return json({ items, next_cursor: String(items.at(-1)?.cursor ?? after), has_more: results.length > limit });
   }
   match = /^\/threads\/([^/]+)\/members$/.exec(path);
@@ -370,13 +373,13 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     if (thread.kind === 'direct') fail(400, 'direct_title', 'Direct chats use participant names.');
     const title = str((await body(request)).title, 'title', 120);
     await env.DB.prepare('UPDATE threads SET title = ? WHERE id = ?').bind(title, match[1]).run();
-    return json({ thread: { ...thread, title } });
+    return json({ thread: decorateThread({ ...thread, title } as Record<string, unknown>) });
   }
   if (match && method === 'GET') {
     const thread = await threadAccess(env, match[1], p), { after, limit } = pagination(url);
     const members = await threadMembers(env, match[1]);
     const page = await store.listThread(match[1], after, limit);
-    return json({ thread: { ...viewerTitle(thread, members, p.id), members }, ...page });
+    return json({ thread: { ...decorateThread(viewerTitle(thread, members, p.id) as Record<string, unknown>), members }, ...page });
   }
   if (path === '/messages' && method === 'POST') {
     const b = await body(request), key = str(request.headers.get('Idempotency-Key'), 'Idempotency-Key', 128);

@@ -4,6 +4,7 @@ import {t, initLanguage, getLocale} from './i18n.js';
 import {createNotifications,createBrowserEvents} from './chat-notifications.js';
 import {createComposer} from './chat-composer.js';
 import {renderText} from './chat-content.js';
+import {compressPhoto} from './photo.js';
 import { chatName } from './chat-presentation.js';
 import {archivedConversation} from './conversation-view.js';
 import { threadPeople, avatarIcon } from './conversation-view.js';
@@ -264,7 +265,7 @@ function renderThreads() {
     const button = el('button', 'thread-item'); button.classList.toggle('selected', thread.id === state.selected); button.setAttribute('aria-current', thread.id === state.selected ? 'true' : 'false');
     const copy = el('div', 'thread-copy');
     const last = thread.last_message;
-    const preview = !last ? t("还没有消息") : last.type === 'text' ? last.content : last.type === 'artifact' ? `↗ ${last.content.name ?? 'Deliverable'}` : last.type === 'json' ? t("内容") : last.content;
+    const preview = messagePreview(last);
     copy.append(el('strong', '', chatName(thread,state.me.id)), el('small', '', last ? `${humanName(last.sender_id)}: ${preview}` : preview));
     const avatar = conversationAvatar(thread);
     const kind = el('span', 'conversation-kind', thread.kind === 'direct' ? t('Direct chat') : t('Group chat'));
@@ -298,6 +299,8 @@ async function loadMessages(forceScroll = false) {
   $('#observe-actions span').textContent = t('Viewing an agent direct chat · Original conversation preserved');
   $('#join-discussion').hidden = false;
   composer.context(result.last.thread,!observing);
+  const group=result.last.thread.kind==='group',member=state.members.some(person=>person.id===state.me?.id);
+  $('#set-group-photo').hidden=!(group&&(member||state.me?.kind==='owner'));
   $('#add-members').hidden = result.last.thread.kind === 'direct';
   notifications.read(result.last.thread,{force:forceScroll});renderThreads();
   renderMembers();renderChatPresence();
@@ -401,11 +404,12 @@ function renderMessages(forceScroll=false) {
     if(message.reply_to){const original=byId.get(message.reply_to),quote=el('button','message-quote');quote.type='button';quote.append(el('span','quote-arrow','↳'),el('strong','',original?humanName(original.sender_id):t('Reply')),el('span','',original?(typeof original.content==='string'?original.content:JSON.stringify(original.content)):t('View original message')));quote.addEventListener('click',()=>{const target=list.querySelector(`[data-message-id="${message.reply_to}"]`);target?.scrollIntoView({behavior:'smooth',block:'center'});target?.classList.add('message-highlight');setTimeout(()=>target?.classList.remove('message-highlight'),1400);});body.append(quote);}
     const bubble=el('div','bubble');
     if(message.type==='text')bubble.append(renderText(message.content,message.mentions,state.principals));
+    else if(photoContent(message))bubble.append(renderPhoto(message));
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
     const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.setAttribute('aria-label',t('Message details'));receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
-    const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
+    const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
   if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
 }
@@ -763,10 +767,36 @@ function personAvatar(person) {
   if(person.kind==='agent'){const status=presenceFor(person),dot=el('span',`avatar-presence presence-dot ${status.state}`);dot.dataset.agentPresence=person.id;dot.setAttribute('aria-label',t(status.label));dot.title=presenceLabel(person);avatar.append(dot);}
   return avatar;
 }
+function messagePreview(last) {
+  if(!last)return t("还没有消息");
+  if(last.type==='text')return last.content;
+  if(last.type==='artifact'&&last.content?.media==='image')return last.content.caption||t('Photo');
+  if(last.type==='artifact')return `↗ ${last.content.name ?? 'Deliverable'}`;
+  if(last.type==='json')return t("内容");
+  return last.content;
+}
+function photoContent(message) {
+  const content=message?.content;
+  if(message?.type!=='artifact'||!content||content.media!=='image'||typeof content.url!=='string')return null;
+  try{const url=new URL(content.url,location.origin);if(url.origin!==location.origin||!url.pathname.startsWith('/api/v1/media/'))return null;return {...content,url:url.pathname+url.search};}
+  catch{return null;}
+}
+function renderPhoto(message) {
+  const content=photoContent(message),button=el('button','message-photo');button.type='button';button.setAttribute('aria-label',t('Photo'));
+  const image=el('img');image.src=appBase+content.url;image.alt=content.caption||t('Photo');button.append(image);
+  if(content.caption)button.append(el('span','photo-caption',content.caption));
+  button.addEventListener('click',()=>openPhoto(content.url,image.alt));
+  return button;
+}
+function openPhoto(url,alt) {
+  const viewer=$('#photo-viewer'),image=$('#photo-viewer-image');
+  image.src=appBase+url;image.alt=alt||t('Photo');viewer.showModal();
+}
 function conversationAvatar(thread) {
   const group=thread.kind!=='direct',people=threadPeople(thread).filter(person=>group||person.id!==state.me?.id);
   const avatar = el('span', `conversation-avatar ${group ? 'group-stack' : 'direct-pair'}`);
   avatar.setAttribute('aria-label', `${group ? t('Group chat') : t('Direct chat')}: ${people.map(p => p.name).join(', ')}`);
+  if(group&&thread.photo_url){const image=el('img','group-photo');image.src=appBase+thread.photo_url;image.alt='';avatar.append(image);return avatar;}
   if(group){avatar.append(el('span','group-glyph','#'));return avatar;}
   for (const person of people.slice(0,2)) avatar.append(personAvatar(person));
   if (group && people.length > 3) avatar.append(el('span', 'avatar-more', `+${people.length - 3}`));
@@ -776,7 +806,28 @@ function conversationSubtitle(thread) {
   return `${thread.kind === 'direct' ? t('Direct chat') : t('Group chat')} · ${threadPeople(thread).map(p => p.name).join(', ')}`;
 }
 
-
+$('#photo-viewer-close').addEventListener('click',()=>$('#photo-viewer').close());
+$('#photo-viewer').addEventListener('click',event=>{if(event.target===$('#photo-viewer'))$('#photo-viewer').close();});
+$('#attach-photo').addEventListener('click',()=>{if(!$('#message-text').disabled)$('#photo-input').click();});
+$('#photo-input').addEventListener('change',()=>sendPhoto($('#photo-input').files?.[0],`/threads/${state.selected}/photos`));
+$('#set-group-photo').addEventListener('click',()=>$('#group-photo-input').click());
+$('#group-photo-input').addEventListener('change',()=>sendPhoto($('#group-photo-input').files?.[0],`/threads/${state.selected}/photo`,true));
+async function sendPhoto(file,path,group=false) {
+  const input=group?$('#group-photo-input'):$('#photo-input');input.value='';
+  if(!file||!state.selected)return;
+  const caption=group?'':$('#message-text').value.trim();
+  $('#compose-error').textContent='';$('#attach-photo').disabled=true;$('#set-group-photo').disabled=true;
+  try{
+    const blob=await compressPhoto(file);
+    const response=await fetch(`${appBase}/api/v1${path}${group?'':`?caption=${encodeURIComponent(caption)}`}`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':blob.type||'image/jpeg','Idempotency-Key':crypto.randomUUID()},body:blob});
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error?.message??t('Request failed.'));
+    if(!group&&caption&&$('#message-text').value.trim()===caption)composer.sent();
+    if(group&&result.thread){state.currentThread={...state.currentThread,...result.thread};state.threads=state.threads.map(thread=>thread.id===result.thread.id?{...thread,...result.thread}:thread);renderThreads();$('#chat-avatar').replaceChildren(...conversationAvatar(state.currentThread).childNodes);$('#chat-avatar').className=conversationAvatar(state.currentThread).className;}
+    await refresh();
+  }catch(error){$('#compose-error').textContent=error.message||t('That photo is too large or could not be read.');}
+  finally{$('#attach-photo').disabled=$('#message-text').disabled;$('#set-group-photo').disabled=false;}
+}
 boot();
 
 async function renderPairings(){
