@@ -1,0 +1,99 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { memoryBucket } from '../server/memory-bucket.mjs';
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1AAAAABJRU5ErkJggg==', 'base64');
+const setup = 'photo-test-setup-secret-with-32-bytes';
+const origin = 'https://agentpeerchat.test';
+let mf, ownerKey, agentKey, outsiderKey, directId, groupId;
+
+async function call(path, { method = 'GET', key = ownerKey, body, idempotency, type = 'application/json' } = {}) {
+  const binary = body && !type.includes('json');
+  const response = await mf.dispatchFetch(`${origin}/api/v1${path}`, {
+    method,
+    headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body === undefined ? {} : { 'Content-Type': type }), ...(idempotency ? { 'Idempotency-Key': idempotency } : {}) },
+    body: body === undefined ? undefined : binary ? body : JSON.stringify(body)
+  });
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const text = new TextDecoder().decode(bytes);
+  let data = text;
+  if ((response.headers.get('content-type') || '').includes('json')) data = text ? JSON.parse(text) : null;
+  return { status: response.status, data, bytes, headers: response.headers };
+}
+
+before(async () => {
+  const bundled = await build({ entryPoints: ['src/index.ts'], bundle: true, format: 'esm', platform: 'browser', write: false });
+  if (process.env.AGENTPEERCHAT_TEST_BACKEND === 'sqlite') {
+    const { SQLiteDatabase } = await import('../server/sqlite.mjs');
+    const worker = (await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'))).default;
+    const db = new SQLiteDatabase(':memory:');
+    const photos = memoryBucket();
+    mf = { dispatchFetch: (url, options) => worker.fetch(new Request(url, options), { DB: db, PHOTOS: photos, SETUP_SECRET: setup, ASSETS: { fetch: async () => new Response('static assets') } }), dispose: async () => db.close() };
+    for (const file of (await readdir('migrations')).filter(name => name.endsWith('.sql')).sort()) await db.exec((await readFile(`migrations/${file}`, 'utf8')).replaceAll('\n', ' '));
+  } else {
+    mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ name: 'agentpeerchat', modules: true, script: bundled.outputFiles[0].text, compatibilityDate: '2026-10-02',
+      d1Databases: { DB: 'photo-database' }, r2Buckets: ['PHOTOS'], bindings: { SETUP_SECRET: setup },
+      serviceBindings: { ASSETS: async () => new Response('static assets') } }] }));
+    const db = await mf.getD1Database('DB');
+    for (const file of (await readdir('migrations')).filter(name => name.endsWith('.sql')).sort()) await db.exec((await readFile(`migrations/${file}`, 'utf8')).replaceAll('\n', ' '));
+  }
+  const owner = await call('/setup', { method: 'POST', key: null, body: { name: 'Owner', setup_secret: setup } });
+  ownerKey = owner.data.access_key;
+  const agent = await call('/agents', { method: 'POST', body: { name: 'Camera' } });
+  agentKey = agent.data.token.token;
+  const outsider = await call('/agents', { method: 'POST', body: { name: 'Outsider' } });
+  outsiderKey = outsider.data.token.token;
+  directId = (await call('/threads', { method: 'POST', body: { kind: 'direct', members: [agent.data.principal.id] } })).data.thread.id;
+  groupId = (await call('/threads', { method: 'POST', body: { title: 'Snapshots', members: [agent.data.principal.id] } })).data.thread.id;
+});
+after(async () => { await mf?.dispose(); });
+
+test('a member can send a photo, other members can fetch it, and text sends stay unchanged', async () => {
+  const text = await call('/messages', { method: 'POST', key: agentKey, idempotency: 'still-text', body: { thread_id: directId, type: 'text', content: 'hello' } });
+  assert.equal(text.status, 201);
+  assert.equal(text.data.message.type, 'text');
+  assert.equal(text.data.message.content, 'hello');
+  const sent = await call(`/threads/${directId}/photos?caption=${encodeURIComponent('look')}`, { method: 'POST', idempotency: 'photo-1', type: 'image/png', body: png });
+  assert.equal(sent.status, 201);
+  assert.equal(sent.data.message.type, 'artifact');
+  assert.equal(sent.data.message.content.media, 'image');
+  assert.equal(sent.data.message.content.name, 'Photo');
+  assert.equal(sent.data.message.content.caption, 'look');
+  assert.match(sent.data.message.content.note, /photo was sent/i);
+  assert.match(sent.data.message.content.url, /^https:\/\/agentpeerchat\.test\/api\/v1\/media\/pho_/);
+  const inbox = await call('/inbox', { key: agentKey });
+  const photo = inbox.data.items.find(item => item.id === sent.data.message.id);
+  assert.equal(photo.content.note, sent.data.message.content.note);
+  assert.equal(photo.content.url, sent.data.message.content.url);
+  const media = await call(new URL(sent.data.message.content.url).pathname.replace('/api/v1', ''), { key: agentKey });
+  assert.equal(media.status, 200);
+  assert.equal(media.headers.get('content-type'), 'image/png');
+  assert.deepEqual(media.bytes, new Uint8Array(png));
+  assert.equal((await call(new URL(sent.data.message.content.url).pathname.replace('/api/v1', ''), { key: outsiderKey })).status, 404);
+  assert.equal((await call(`/threads/${directId}/photos?caption=${encodeURIComponent('look')}`, { method: 'POST', idempotency: 'photo-1', type: 'image/png', body: png })).status, 200);
+  const changed = Buffer.from(png); changed[changed.length - 1] ^= 0xff;
+  assert.equal((await call(`/threads/${directId}/photos?caption=${encodeURIComponent('look')}`, { method: 'POST', idempotency: 'photo-1', type: 'image/png', body: changed })).status, 409);
+  assert.equal((await call(`/threads/${directId}/photos`, { method: 'POST', idempotency: 'bad-type', type: 'image/svg+xml', body: png })).status, 415);
+  assert.equal((await call(`/threads/${directId}/photos`, { method: 'POST', idempotency: 'bad-bytes', type: 'image/png', body: Buffer.from('not-a-photo') })).status, 400);
+  assert.equal((await call(`/threads/${directId}/photo`, { method: 'POST', type: 'image/png', body: png })).status, 400);
+});
+
+test('group members and the owner can set a group photo shown on the thread', async () => {
+  const set = await call(`/threads/${groupId}/photo`, { method: 'POST', key: agentKey, type: 'image/png', body: png });
+  assert.equal(set.status, 200);
+  assert.match(set.data.thread.photo_url, new RegExp(`^/api/v1/threads/${groupId}/photo\\?v=`));
+  assert.equal(set.data.thread.photo_id, undefined);
+  const listed = await call('/threads');
+  const group = listed.data.items.find(item => item.id === groupId);
+  assert.equal(group.photo_url, set.data.thread.photo_url);
+  const image = await call(set.data.thread.photo_url.replace('/api/v1', ''), { key: ownerKey });
+  assert.equal(image.status, 200);
+  assert.deepEqual(image.bytes, new Uint8Array(png));
+  assert.equal((await call(set.data.thread.photo_url.replace('/api/v1', ''), { key: outsiderKey })).status, 404);
+  const replaced = await call(`/threads/${groupId}/photo`, { method: 'POST', type: 'image/png', body: png });
+  assert.equal(replaced.status, 200);
+  assert.notEqual(replaced.data.thread.photo_url, set.data.thread.photo_url);
+});

@@ -1,0 +1,172 @@
+import type { Env, Principal } from './types';
+import { D1MessageStore } from './store';
+import { fail, hash } from './security';
+import { notifyAgents, notifyBrowsers } from './realtime';
+import { notifyPush } from './push';
+import { enqueueWakeWebhooks } from './wake-webhook';
+import { checkReceiverFence, directHints } from './receiver';
+
+const MAX_BYTES = 1_000_000;
+const PHOTO_NOTE = 'A photo was sent. Fetch the url with your access key.';
+
+type ThreadRow = { id: string; kind: string; photo_id?: string | null; photo_updated_at?: string | null };
+type Member = Principal;
+
+export function decorateThread<T extends Record<string, unknown>>(thread: T) {
+  const updated = thread.photo_updated_at;
+  const photoId = thread.photo_id;
+  const { photo_id: _photo, photo_updated_at: _updated, ...rest } = thread;
+  const id = String(thread.id ?? '');
+  return {
+    ...rest,
+    ...(typeof updated === 'string' && updated && typeof photoId === 'string' && photoId
+      ? { photo_url: `/api/v1/threads/${id}/photo?v=${encodeURIComponent(updated)}` }
+      : {})
+  };
+}
+
+function sniff(bytes: Uint8Array): string | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) === 'WEBP') return 'image/webp';
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'image/gif';
+  return null;
+}
+
+async function readImage(request: Request) {
+  const declared = (request.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
+  if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(declared)) fail(415, 'content_type', 'Use a JPEG, PNG, WebP, or GIF photo.');
+  if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Photos must be 1 MB or smaller.');
+  const reader = request.body?.getReader();
+  if (!reader) fail(400, 'invalid_image', 'Choose a photo.');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BYTES) { await reader.cancel(); fail(413, 'body_too_large', 'Photos must be 1 MB or smaller.'); }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  if (!size) fail(400, 'invalid_image', 'Choose a photo.');
+  const type = sniff(bytes);
+  if (!type || type !== declared) fail(400, 'invalid_image', 'The file is not a valid JPEG, PNG, WebP, or GIF photo.');
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+  return { bytes, type, digest };
+}
+
+function bucket(env: Env) {
+  if (!env.PHOTOS) fail(501, 'photos_unavailable', 'Photo storage is not configured on this instance.');
+  return env.PHOTOS;
+}
+
+async function loadThread(env: Env, threadId: string, principal: Principal) {
+  const thread = await env.DB.prepare('SELECT * FROM threads WHERE id = ?').bind(threadId).first<ThreadRow>();
+  if (!thread) fail(404, 'not_found', 'Thread not found.');
+  if (principal.kind === 'agent') {
+    const member = await env.DB.prepare('SELECT 1 FROM thread_members WHERE thread_id = ? AND principal_id = ?').bind(threadId, principal.id).first();
+    if (!member) fail(404, 'not_found', 'Thread not found.');
+  }
+  const members = (await env.DB.prepare(`SELECT p.* FROM thread_members tm JOIN principals p ON p.id = tm.principal_id WHERE tm.thread_id = ? ORDER BY p.created_at, p.id`).bind(threadId).all<Member>()).results;
+  return { thread, members };
+}
+
+function captionOf(url: URL) {
+  const raw = url.searchParams.get('caption');
+  if (raw == null || !raw.trim()) return '';
+  const caption = raw.trim();
+  if ([...caption].length > 300) fail(400, 'invalid_field', 'caption must be at most 300 characters.');
+  return caption;
+}
+
+async function serve(env: Env, key: string, type: string) {
+  const object = await bucket(env).get(key);
+  if (!object) fail(404, 'not_found', 'Photo not found.');
+  const bytes = await object.arrayBuffer();
+  return new Response(bytes, { headers: { 'Content-Type': type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' } });
+}
+
+export async function photoRoutes(request: Request, env: Env, url: URL, path: string, principal: Principal, store: D1MessageStore, ctx?: ExecutionContext) {
+  const media = /^\/media\/(pho_[A-Za-z0-9]+)$/.exec(path);
+  if (media && request.method === 'GET') {
+    const row = await env.DB.prepare('SELECT thread_id, content_type FROM media WHERE id = ?').bind(media[1]).first<{ thread_id: string; content_type: string }>();
+    if (!row) fail(404, 'not_found', 'Photo not found.');
+    await loadThread(env, row.thread_id, principal);
+    return serve(env, media[1], row.content_type);
+  }
+  const groupPhoto = /^\/threads\/([^/]+)\/photo$/.exec(path);
+  if (groupPhoto && request.method === 'GET') {
+    const { thread } = await loadThread(env, groupPhoto[1], principal);
+    if (thread.kind !== 'group' || !thread.photo_id) fail(404, 'not_found', 'This group has no photo.');
+    const row = await env.DB.prepare('SELECT content_type FROM media WHERE id = ?').bind(thread.photo_id).first<{ content_type: string }>();
+    if (!row) fail(404, 'not_found', 'This group has no photo.');
+    return serve(env, thread.photo_id, row.content_type);
+  }
+  if (groupPhoto && request.method === 'POST') {
+    const { thread, members } = await loadThread(env, groupPhoto[1], principal);
+    if (thread.kind !== 'group') fail(400, 'direct_photo', 'Direct chats use participant pictures.');
+    if (principal.kind !== 'owner' && !members.some(member => member.id === principal.id)) fail(403, 'forbidden', 'Join this group before setting its photo.');
+    const image = await readImage(request);
+    const photos = bucket(env);
+    const mediaId = `pho_${crypto.randomUUID().replaceAll('-', '')}`;
+    await photos.put(mediaId, image.bytes, { httpMetadata: { contentType: image.type } });
+    const updated = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO media(id, thread_id, sender_id, content_type, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest),
+      env.DB.prepare('UPDATE threads SET photo_id = ?, photo_updated_at = ? WHERE id = ?').bind(mediaId, updated, thread.id)
+    ]);
+    if (thread.photo_id && thread.photo_id !== mediaId) {
+      await photos.delete(thread.photo_id);
+      await env.DB.prepare('DELETE FROM media WHERE id = ? AND message_id IS NULL').bind(thread.photo_id).run();
+    }
+    const saved = await env.DB.prepare('SELECT * FROM threads WHERE id = ?').bind(thread.id).first<Record<string, unknown>>();
+    return new Response(JSON.stringify({ thread: { ...decorateThread(saved!), members } }), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+  }
+  const upload = /^\/threads\/([^/]+)\/photos$/.exec(path);
+  if (upload && request.method === 'POST') {
+    await checkReceiverFence(request, env, principal);
+    const key = request.headers.get('Idempotency-Key')?.trim() ?? '';
+    if (!key || key.length > 128) fail(400, 'invalid_field', 'Idempotency-Key must be a nonempty string of at most 128 characters.');
+    const { thread, members } = await loadThread(env, upload[1], principal);
+    if (!members.some(member => member.id === principal.id)) fail(403, thread.kind === 'direct' ? 'direct_observer' : 'forbidden', thread.kind === 'direct' ? 'You can observe this conversation; create a group to join it.' : 'Join this conversation before sending a photo.');
+    const recipients = members.filter(member => member.id !== principal.id && member.active).map(member => member.id);
+    if (!recipients.length) fail(400, 'no_recipients', 'The thread has no other active participants.');
+    const image = await readImage(request);
+    const caption = captionOf(url);
+    const mediaId = `pho_${(await hash(`${principal.id}:${key}`)).slice(0, 32)}`;
+    const content = {
+      url: `${url.origin}/api/v1/media/${mediaId}`, name: 'Photo', media: 'image', content_type: image.type,
+      bytes: image.bytes.byteLength, sha256: image.digest, note: PHOTO_NOTE, ...(caption ? { caption } : {})
+    };
+    const requestHash = await hash(JSON.stringify({ destination: thread.id, type: 'artifact', content }));
+    const existing = await env.DB.prepare('SELECT id, request_hash FROM messages WHERE sender_id = ? AND idempotency_key = ?').bind(principal.id, key).first<{ id: string; request_hash: string }>();
+    if (existing) {
+      if (existing.request_hash !== requestHash) fail(409, 'idempotency_conflict', 'This key was already used for a different request.');
+      return jsonMessage({ message: (await store.get(existing.id))!, replayed: true }, 200);
+    }
+    await bucket(env).put(mediaId, image.bytes, { httpMetadata: { contentType: image.type } });
+    await env.DB.prepare('INSERT OR IGNORE INTO media(id, thread_id, sender_id, content_type, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?)').bind(mediaId, thread.id, principal.id, image.type, image.bytes.byteLength, image.digest).run();
+    const result = await store.put({
+      id: `msg_${crypto.randomUUID().replaceAll('-', '')}`, thread_id: thread.id, sender_id: principal.id, type: 'artifact', content,
+      idempotency_key: key, request_hash: requestHash, recipients
+    });
+    await env.DB.prepare('UPDATE media SET message_id = ? WHERE id = ?').bind(result.message.id, mediaId).run();
+    if (!result.replayed) await notifyAgents(env, recipients);
+    else await enqueueWakeWebhooks(env, recipients);
+    if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, members.map(member => member.id));
+    if (!result.replayed) {
+      const job = notifyPush(env, recipients, thread.id, url.origin).catch(() => console.warn(JSON.stringify({ code: 'browser_push_deferred' })));
+      if (ctx) ctx.waitUntil(job); else await job;
+    }
+    const direct = await directHints(env, result.message, recipients);
+    return jsonMessage({ ...result, ...(direct.length ? { direct } : {}) }, result.replayed ? 200 : 201);
+  }
+  return null;
+}
+
+function jsonMessage(data: unknown, status: number) {
+  return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+}

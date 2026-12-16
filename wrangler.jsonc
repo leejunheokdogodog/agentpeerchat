@@ -9,6 +9,14 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  // Named R2 buckets are created on `wrangler deploy` when they do not exist yet.
+  // Previews omit this binding, so a preview cannot read or write production photos.
+  "r2_buckets": [
+    {
+      "binding": "PHOTOS",
+      "bucket_name": "agentpeerchat-photos"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

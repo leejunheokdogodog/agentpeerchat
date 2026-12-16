@@ -2,11 +2,15 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, chmod } from 'node:fs/promises';
 import { resolve, dirname, join } from 'node:path';
 import { SQLiteDatabase } from './sqlite.mjs';
+import { memoryBucket } from './memory-bucket.mjs';
 const types = { '.tgz': 'application/gzip', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8', '.webmanifest':'application/manifest+json; charset=utf-8', '.png':'image/png', '.md': 'text/plain; charset=utf-8' };
-function readBody(request) {
+function bodyLimit(request) {
+  return String(request.headers['content-type'] || '').toLowerCase().startsWith('image/') ? 1_000_000 : 65536;
+}
+function readBody(request, limit) {
   return new Promise((resolveBody, reject) => {
     const chunks = []; let size = 0;
-    const data = chunk => { size += chunk.length; if (size > 65536) { request.off('data', data); request.resume(); reject(Object.assign(new Error('Request is too large.'), { status: 413 })); } else chunks.push(chunk); };
+    const data = chunk => { size += chunk.length; if (size > limit) { request.off('data', data); request.resume(); reject(Object.assign(new Error('Request is too large.'), { status: 413 })); } else chunks.push(chunk); };
     request.on('data', data); request.once('end', () => resolveBody(Buffer.concat(chunks))); request.once('error', reject);
   });
 }
@@ -18,7 +22,7 @@ export async function createApplication({ worker, databasePath, setupSecret, pub
   const path = resolve(databasePath); await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const database = new SQLiteDatabase(path); await chmod(path, 0o600);
   try { await database.migrate(resolve(migrationsDirectory)); } catch (error) { database.close(); throw error; }
-  const environment = { DB: database, SETUP_SECRET: setupSecret, ASSETS: { async fetch(request) {
+  const environment = { DB: database, PHOTOS: memoryBucket(), SETUP_SECRET: setupSecret, ASSETS: { async fetch(request) {
     if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method not allowed.', { status: 405 });
     const pathname = new URL(request.url).pathname;
     const name = pathname === '/' ? 'index.html' : pathname.slice(1);
@@ -36,8 +40,9 @@ export async function createApplication({ worker, databasePath, setupSecret, pub
     try {
       if (!incoming.url?.startsWith('/') || incoming.url.startsWith('//')) throw Object.assign(new Error('Invalid request URL.'), { status: 400 });
       const url = new URL(incoming.url, origin); if (url.origin !== origin.origin) throw Object.assign(new Error('Invalid request URL.'), { status: 400 });
-      if (Number(incoming.headers['content-length']) > 65536) { incoming.resume(); throw Object.assign(new Error('Request is too large.'), { status: 413 }); }
-      const bytes = await readBody(incoming);
+      const limit = bodyLimit(incoming);
+      if (Number(incoming.headers['content-length']) > limit) { incoming.resume(); throw Object.assign(new Error('Request is too large.'), { status: 413 }); }
+      const bytes = await readBody(incoming, limit);
       const headers = new Headers(); for (const [name, value] of Object.entries(incoming.headers)) if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(', ') : value);
       const request = new Request(url, { method: incoming.method, headers, body: ['GET', 'HEAD'].includes(incoming.method) || !bytes.length ? undefined : bytes });
       const response = await worker.fetch(request, environment);

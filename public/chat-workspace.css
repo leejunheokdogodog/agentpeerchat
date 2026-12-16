@@ -81,3 +81,13 @@ html{height:var(--app-height,100dvh);overscroll-behavior:none}body{overscroll-be
 
 /* The message field grows without script-driven page reflow on every keystroke. */
 #message-text{field-sizing:content;max-height:160px}
+.photo-file{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);border:0}
+.composer-mention svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round}
+.conversation-avatar .group-photo{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+.message-photo{display:block;padding:0;border:0;background:none;cursor:zoom-in}
+.message-photo img{display:block;max-width:min(280px,72vw);max-height:320px;object-fit:cover;border-radius:16px}
+.photo-caption{display:block;margin-top:6px;white-space:pre-wrap}
+#photo-viewer{border:0;padding:12px;background:transparent;max-width:none}
+#photo-viewer::backdrop{background:#111111cc}
+#photo-viewer img{display:block;max-width:92vw;max-height:88vh;border-radius:12px;background:#fff}
+#photo-viewer-close{position:absolute;top:0;right:0;background:#fff}
