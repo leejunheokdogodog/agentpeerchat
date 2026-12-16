@@ -280,6 +280,7 @@ async function selectThread(threadId) {
   try{localStorage.setItem('agentpeerchat.last-thread.'+state.me.id,threadId);}catch{}
   history.replaceState(null,'',location.pathname+location.search+'#thread='+encodeURIComponent(threadId));
   state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
+  clearStaged();
   $('#observe-actions').hidden = true; $('#message-text').disabled = true; $('#send-button').disabled = true;
   $('#compose-error').textContent = '';
   $('#chat-empty').hidden = true; $('#chat-active').hidden = false; $('#chat-title').textContent = t('Loading conversation…'); $('#chat-members').textContent = ''; renderThreads(); $('#message-list').replaceChildren(el('p', 'empty-list', t('Loading messages…'))); $('#message-list').setAttribute('aria-busy', 'true');
@@ -299,8 +300,7 @@ async function loadMessages(forceScroll = false) {
   $('#observe-actions span').textContent = t('Viewing an agent direct chat · Original conversation preserved');
   $('#join-discussion').hidden = false;
   composer.context(result.last.thread,!observing);
-  const group=result.last.thread.kind==='group',member=state.members.some(person=>person.id===state.me?.id);
-  $('#set-group-photo').hidden=!(group&&(member||state.me?.kind==='owner'));
+  updateRoomPhoto();
   $('#add-members').hidden = result.last.thread.kind === 'direct';
   notifications.read(result.last.thread,{force:forceScroll});renderThreads();
   renderMembers();renderChatPresence();
@@ -405,6 +405,7 @@ function renderMessages(forceScroll=false) {
     const bubble=el('div','bubble');
     if(message.type==='text')bubble.append(renderText(message.content,message.mentions,state.principals));
     else if(photoContent(message))bubble.append(renderPhoto(message));
+    else if(fileContent(message))bubble.append(renderFile(message));
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
@@ -414,6 +415,7 @@ function renderMessages(forceScroll=false) {
   if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
 }
 async function sendMessage() {
+  if(staged){await sendStaged();return;}
   const threadId=state.selected,content=$('#message-text').value,payload=composer.payload();
   if(!content.trim()||!threadId||!state.members.some(p=>p.id===state.me.id)&&state.currentThread?.kind==='direct')return;
   const signature=JSON.stringify({threadId,content,...payload});
@@ -770,7 +772,8 @@ function personAvatar(person) {
 function messagePreview(last) {
   if(!last)return t("还没有消息");
   if(last.type==='text')return last.content;
-  if(last.type==='artifact'&&last.content?.media==='image')return last.content.caption||t('Photo');
+  if(last.type==='artifact'&&last.content?.media==='image')return last.content.caption||'사진';
+  if(last.type==='artifact'&&last.content?.media==='file')return last.content.name||'파일';
   if(last.type==='artifact')return `↗ ${last.content.name ?? 'Deliverable'}`;
   if(last.type==='json')return t("内容");
   return last.content;
@@ -782,15 +785,39 @@ function photoContent(message) {
   catch{return null;}
 }
 function renderPhoto(message) {
-  const content=photoContent(message),button=el('button','message-photo');button.type='button';button.setAttribute('aria-label',t('Photo'));
-  const image=el('img');image.src=appBase+content.url;image.alt=content.caption||t('Photo');button.append(image);
+  const content=photoContent(message),button=el('button','message-photo');button.type='button';button.setAttribute('aria-label','사진');
+  const image=el('img');image.src=appBase+content.url;image.alt=content.caption||'사진';button.append(image);
   if(content.caption)button.append(el('span','photo-caption',content.caption));
   button.addEventListener('click',()=>openPhoto(content.url,image.alt));
   return button;
 }
+function fileContent(message) {
+  const content=message?.content;
+  if(message?.type!=='artifact'||!content||content.media!=='file'||typeof content.url!=='string')return null;
+  try{const url=new URL(content.url,location.origin);if(url.origin!==location.origin||!url.pathname.startsWith('/api/v1/media/'))return null;return {...content,url:url.pathname+url.search};}
+  catch{return null;}
+}
+function formatBytes(bytes) {
+  const size=Number(bytes)||0;
+  if(size<1024)return size+' B';
+  if(size<1024*1024)return (size/1024).toFixed(size<10*1024?1:0)+' KB';
+  return (size/1024/1024).toFixed(1)+' MB';
+}
+function fileGlyph(name) {
+  const ext=(String(name).split('.').pop()||'FILE').slice(0,4).toUpperCase();
+  return el('span','file-card-icon',ext);
+}
+function renderFile(message) {
+  const content=fileContent(message),card=el('a','file-card');
+  card.href=appBase+content.url;card.rel='noopener';
+  const copy=el('span');copy.append(el('strong','',content.name||'파일'),el('small','',formatBytes(content.bytes)));
+  card.append(fileGlyph(content.name),copy);
+  return card;
+}
 function openPhoto(url,alt) {
   const viewer=$('#photo-viewer'),image=$('#photo-viewer-image');
-  image.src=appBase+url;image.alt=alt||t('Photo');viewer.showModal();
+  image.src=appBase+url;image.alt=alt||'사진';
+  if(!viewer.open)viewer.showModal();
 }
 function conversationAvatar(thread) {
   const group=thread.kind!=='direct',people=threadPeople(thread).filter(person=>group||person.id!==state.me?.id);
@@ -806,28 +833,74 @@ function conversationSubtitle(thread) {
   return `${thread.kind === 'direct' ? t('Direct chat') : t('Group chat')} · ${threadPeople(thread).map(p => p.name).join(', ')}`;
 }
 
-$('#photo-viewer-close').addEventListener('click',()=>$('#photo-viewer').close());
-$('#photo-viewer').addEventListener('click',event=>{if(event.target===$('#photo-viewer'))$('#photo-viewer').close();});
-$('#attach-photo').addEventListener('click',()=>{if(!$('#message-text').disabled)$('#photo-input').click();});
-$('#photo-input').addEventListener('change',()=>sendPhoto($('#photo-input').files?.[0],`/threads/${state.selected}/photos`));
-$('#set-group-photo').addEventListener('click',()=>$('#group-photo-input').click());
-$('#group-photo-input').addEventListener('change',()=>sendPhoto($('#group-photo-input').files?.[0],`/threads/${state.selected}/photo`,true));
-async function sendPhoto(file,path,group=false) {
-  const input=group?$('#group-photo-input'):$('#photo-input');input.value='';
-  if(!file||!state.selected)return;
-  const caption=group?'':$('#message-text').value.trim();
-  $('#compose-error').textContent='';$('#attach-photo').disabled=true;$('#set-group-photo').disabled=true;
+let staged=null;
+function canEditRoom(){return state.currentThread?.kind==='group'&&(state.me?.kind==='owner'||state.members.some(person=>person.id===state.me?.id));}
+function updateRoomPhoto(){
+  const can=canEditRoom();
+  $('#room-photo').hidden=!can;$('#group-photo-badge').hidden=!can;
+  const frame=$('#room-photo-frame');frame.replaceChildren();
+  if(!can)return;
+  if(state.currentThread.photo_url){const image=el('img');image.src=appBase+state.currentThread.photo_url;image.alt='';frame.append(image);}
+  else frame.append(el('span','', '#'));
+}
+function clearStaged(){if(staged?.url)URL.revokeObjectURL(staged.url);staged=null;$('#message-text').dataset.attachment='';$('#attachment-tray').hidden=true;$('#attachment-chip').replaceChildren();$('#attachment-progress').hidden=true;$('#attachment-progress-bar').style.width='0';$('#file-input').value='';composer.update();}
+function renderStaged(){
+  const chip=$('#attachment-chip');chip.replaceChildren();
+  if(staged.kind==='image'){const image=el('img','attachment-thumb');image.src=staged.url;image.alt='';chip.append(image);}
+  else chip.append(fileGlyph(staged.name));
+  const meta=el('span','attachment-meta');meta.append(el('strong','',staged.name),el('small','',formatBytes(staged.bytes)));chip.append(meta);
+  $('#attachment-tray').hidden=false;
+}
+async function stageFile(file){
+  clearStaged();if(!file||$('#message-text').disabled)return;$('#compose-error').textContent='';
+  try{
+    if(file.type.startsWith('image/')){const blob=await compressPhoto(file);const name=(file.name||'photo').replace(/\.[^.]+$/,'')+'.jpg';staged={kind:'image',file:blob,name,bytes:blob.size,url:URL.createObjectURL(blob)};}
+    else staged={kind:'file',file,name:file.name||'file',bytes:file.size,url:''};
+    renderStaged();$('#message-text').dataset.attachment='1';composer.update();
+  }catch(error){$('#compose-error').textContent=error.message||'이 파일은 올릴 수 없어요.';}
+}
+function uploadAttachment(path,blob,type){
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();xhr.open('POST',`${appBase}/api/v1${path}`);xhr.withCredentials=true;
+    xhr.setRequestHeader('Content-Type',type||'application/octet-stream');xhr.setRequestHeader('Idempotency-Key',crypto.randomUUID());
+    $('#attachment-progress').hidden=false;$('#attachment-progress-bar').style.width='8%';
+    xhr.upload.onprogress=event=>{if(event.lengthComputable)$('#attachment-progress-bar').style.width=Math.max(8,Math.round(event.loaded/event.total*100))+'%';};
+    xhr.onload=()=>{let data={};try{data=JSON.parse(xhr.responseText||'{}');}catch{}if(xhr.status>=200&&xhr.status<300)resolve(data);else reject(new Error(data.error?.message||t('Request failed.')));};
+    xhr.onerror=()=>reject(new Error(t('Request failed.')));xhr.send(blob);
+  });
+}
+async function sendStaged(){
+  if(!staged||!state.selected||$('#message-text').disabled)return;
+  const current=staged,caption=$('#message-text').value.trim(),threadId=state.selected;
+  $('#attach-file').disabled=true;$('#compose-error').textContent='';
+  try{
+    const path=current.kind==='image'?`/threads/${threadId}/photos?caption=${encodeURIComponent(caption)}`:`/threads/${threadId}/files?name=${encodeURIComponent(current.name)}`;
+    await uploadAttachment(path,current.file,current.file.type||'application/octet-stream');
+    clearStaged();
+    if(caption&&$('#message-text').value.trim()===caption)composer.sent();
+    await refresh();
+  }catch(error){$('#compose-error').textContent=error.message||'이 파일은 올릴 수 없어요.';$('#attachment-progress').hidden=true;}
+  finally{$('#attach-file').disabled=$('#message-text').disabled;}
+}
+async function sendGroupPhoto(file){
+  if(!file||!canEditRoom())return;
+  $('#change-room-photo').disabled=true;$('#room-photo-status').hidden=false;$('#compose-error').textContent='';
   try{
     const blob=await compressPhoto(file);
-    const response=await fetch(`${appBase}/api/v1${path}${group?'':`?caption=${encodeURIComponent(caption)}`}`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':blob.type||'image/jpeg','Idempotency-Key':crypto.randomUUID()},body:blob});
-    const result=await response.json();
-    if(!response.ok)throw new Error(result.error?.message??t('Request failed.'));
-    if(!group&&caption&&$('#message-text').value.trim()===caption)composer.sent();
-    if(group&&result.thread){state.currentThread={...state.currentThread,...result.thread};state.threads=state.threads.map(thread=>thread.id===result.thread.id?{...thread,...result.thread}:thread);renderThreads();$('#chat-avatar').replaceChildren(...conversationAvatar(state.currentThread).childNodes);$('#chat-avatar').className=conversationAvatar(state.currentThread).className;}
+    const result=await uploadAttachment(`/threads/${state.selected}/photo`,blob,blob.type||'image/jpeg');
+    if(result.thread){state.currentThread={...state.currentThread,...result.thread};state.threads=state.threads.map(thread=>thread.id===result.thread.id?{...thread,...result.thread}:thread);renderThreads();$('#chat-avatar').replaceChildren(...conversationAvatar(state.currentThread).childNodes);$('#chat-avatar').className=conversationAvatar(state.currentThread).className;updateRoomPhoto();}
     await refresh();
-  }catch(error){$('#compose-error').textContent=error.message||t('That photo is too large or could not be read.');}
-  finally{$('#attach-photo').disabled=$('#message-text').disabled;$('#set-group-photo').disabled=false;}
+  }catch(error){$('#compose-error').textContent=error.message||'이 파일은 올릴 수 없어요.';}
+  finally{$('#change-room-photo').disabled=false;$('#room-photo-status').hidden=true;$('#group-photo-input').value='';$('#attachment-progress').hidden=true;}
 }
+$('#photo-viewer-close').addEventListener('click',()=>$('#photo-viewer').close());
+$('#photo-viewer').addEventListener('click',event=>{if(event.target===$('#photo-viewer'))$('#photo-viewer').close();});
+$('#attach-file').addEventListener('click',()=>{if(!$('#message-text').disabled)$('#file-input').click();});
+$('#file-input').addEventListener('change',()=>stageFile($('#file-input').files?.[0]));
+$('#attachment-remove').addEventListener('click',()=>clearStaged());
+$('#change-room-photo').addEventListener('click',()=>$('#group-photo-input').click());
+$('#room-photo-frame').addEventListener('click',()=>{if(canEditRoom())$('#group-photo-input').click();});
+$('#group-photo-input').addEventListener('change',()=>sendGroupPhoto($('#group-photo-input').files?.[0]));
 boot();
 
 async function renderPairings(){
