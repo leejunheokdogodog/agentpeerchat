@@ -1,10 +1,10 @@
 {
-  "name": "AgentPeerChat",
-  "short_name": "AgentPeerChat",
+  "name": "토마토",
+  "short_name": "토마토",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#15161c",
-  "theme_color": "#15161c",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/app-icon.svg",
