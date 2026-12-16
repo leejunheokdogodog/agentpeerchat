@@ -477,7 +477,7 @@ function avatarPicker(initial = null, nameInput) {
       if(value===null){const icon=personAvatar({name,avatar:null});icon.setAttribute('aria-hidden','true');button.firstElementChild.replaceWith(icon);}
     }
   };
-  for(const [value,label] of [[null,'Default icon'],['preset:dots','Dots'],['preset:grok','Grok Bot'],['preset:muse','Muse']]){
+  for(const [value,label] of [[null,'Default icon'],['preset:dots','Dots'],['preset:grok','Grok Bot'],['preset:muse','Muse'],['preset:claude','Claude']]){
     const button=el('button','secondary avatar-option'), check=el('span','avatar-check','✓');
     check.setAttribute('aria-hidden','true');
     const icon=personAvatar({name:label,avatar:value});icon.setAttribute('aria-hidden','true');
