@@ -1,4 +1,4 @@
-/* Static app shell only. Never cache APIs, messages, credentials or invitation URLs. */
+/* Static app shell only. Never cache APIs, messages, credentials or invitation URLs. Shell id is in pwa-assets.js. */
 importScripts('/pwa-assets.js');
 self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(PWA_CACHE);await cache.addAll(PWA_ASSETS);await self.skipWaiting();})()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{await Promise.all((await caches.keys()).filter(k=>k.startsWith('agentpeerchat-shell-')&&k!==PWA_CACHE).map(k=>caches.delete(k)));await self.clients.claim();})()));
