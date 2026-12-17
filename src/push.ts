@@ -4,7 +4,13 @@ import {body,fail,hash} from './security';
 import {validBrowserKey} from './realtime';
 const encode=(data:Uint8Array)=>btoa(String.fromCharCode(...data)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 // A text message that asks the owner to decide (same marks as public/decisions.js).
-export const isDecisionRequest=(type:unknown,content:unknown)=>type==='text'&&typeof content==='string'&&/^\s*\[(결정 요청|결정요청|결정|Decision)\]/.test(content);
+// One rule for server and app (public/decisions.js): only space, tab, CR and LF count as
+// surrounding whitespace. A request starts with a mark; an answer is exactly a button label.
+export const isDecisionRequest=(type:unknown,content:unknown)=>type==='text'&&typeof content==='string'&&/^[ \t\n\r]*\[(결정 요청|결정요청|결정|Decision)\]/.test(content);
+export const isDecisionAnswer=(content:unknown)=>typeof content==='string'&&/^[ \t\n\r]*(✅ OK|⏸ 보류)[ \t\n\r]*$/.test(content);
+const WS="' '||char(9,10,13)";
+export const decisionRequestSql=(column:string)=>`(${['[결정 요청]','[결정요청]','[결정]','[Decision]'].map(mark=>`ltrim(json_extract(${column},'$'),${WS}) LIKE '${mark}%'`).join(' OR ')})`;
+export const decisionAnswerSql=(column:string)=>`trim(json_extract(${column},'$'),${WS}) IN ('✅ OK','⏸ 보류')`;
 const missingMode=(error:unknown)=>String((error as Error)?.message||error).includes('push_mode');
 export function pushEndpoint(value:unknown):string {
  if(typeof value!=='string'||value.length>2048)fail(400,'invalid_subscription','Invalid push subscription.');
