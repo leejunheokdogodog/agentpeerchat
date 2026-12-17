@@ -302,6 +302,7 @@ async function selectThread(threadId) {
   composer.select(threadId); $('#jump-latest').hidden=true;
   try{localStorage.setItem('agentpeerchat.last-thread.'+state.me.id,threadId);}catch{}
   history.replaceState(null,'',location.pathname+location.search+'#thread='+encodeURIComponent(threadId));
+  state.seenAtOpen = {threadId, count: notifications.seenCount(threadId)}; state.unread = null;
   state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
   resetRoomUploads();
   $('#observe-actions').hidden = true; $('#message-text').disabled = true; $('#send-button').disabled = true;
@@ -325,6 +326,8 @@ async function loadMessages(forceScroll = false) {
   composer.context(result.last.thread,!observing);
   updateRoomPhoto();
   $('#add-members').hidden = result.last.thread.kind === 'direct';
+  // Opening a room with unread messages: remember where they start so they can be read in order.
+  if(forceScroll&&state.seenAtOpen?.threadId===threadId){const seen=state.seenAtOpen.count;state.seenAtOpen=null;const total=Number(result.last.thread.message_count||0),loaded=state.messages.length+result.items.length;state.unread=seen!==undefined&&total>seen&&total-seen<loaded?{threadId,count:total-seen,index:loaded-(total-seen)}:null;}
   notifications.read(result.last.thread,{force:forceScroll});renderThreads();
   renderMembers();renderChatPresence();
   if (result.items.length || forceScroll) {
@@ -499,7 +502,10 @@ function renderMessages(forceScroll=false) {
   const pinned=latestConclusion(state.messages);if(pinned)list.append(conclusionBoard(pinned,humanName(pinned.sender_id),focusMessage));
   let previousDay,previous;
   const byId=new Map(state.messages.map(message=>[message.id,message]));
-  for(const message of state.messages){
+  // Divider before the first unread message from someone else, counting only others' messages.
+  let unread=null,unreadMark=null;if(state.unread?.threadId===state.selected){const rest=state.messages.slice(state.unread.index),offset=rest.findIndex(m=>m.sender_id!==state.me?.id);if(offset>=0)unread={index:state.unread.index+offset,count:rest.filter(m=>m.sender_id!==state.me?.id).length};}
+  for(const [index,message] of state.messages.entries()){
+    if(unread&&index===unread.index){unreadMark=el('div','unread-divider');unreadMark.append(el('span','',`여기부터 안 읽은 글 ${unread.count}개`));list.append(unreadMark);}
     const day=new Date(message.created_at).toLocaleDateString(getLocale()),continued=day===previousDay&&previous?.sender_id===message.sender_id&&!message.reply_to&&new Date(message.created_at)-new Date(previous.created_at)<300000;
     if(day!==previousDay){const separator=el('div','date-separator');separator.append(el('span','',date(message.created_at)));list.append(separator);previousDay=day;}
     const person=state.principals.find(p=>p.id===message.sender_id),name=person?.name||message.sender_id;
@@ -507,6 +513,7 @@ function renderMessages(forceScroll=false) {
     const avatar=personAvatar(person||{id:message.sender_id,name});avatar.setAttribute('aria-hidden','true');article.append(avatar);
     const body=el('div','message-body'),meta=el('div','message-meta');meta.append(el('strong','',name));
     if(person?.kind==='agent')meta.append(el('span','agent-label',t('Agent')));
+    if(state.currentThread?.kind!=='direct'&&message.mentions?.length){const owners=message.mentions.map(id=>humanName(id)).join(', '),chip=el('span','assignee-chip','담당 '+owners);chip.title='담당: '+owners;meta.append(chip);}
     const timestamp=el('time','',time(message.created_at));timestamp.title=new Date(message.created_at).toLocaleString(getLocale());timestamp.dateTime=message.created_at;meta.append(timestamp);body.append(meta);
     if(message.reply_to){const original=byId.get(message.reply_to),quote=el('button','message-quote');quote.type='button';quote.append(el('span','quote-arrow','↳'),el('strong','',original?humanName(original.sender_id):t('Reply')),el('span','',original?(typeof original.content==='string'?original.content:JSON.stringify(original.content)):t('View original message')));quote.addEventListener('click',()=>{const target=list.querySelector(`[data-message-id="${message.reply_to}"]`);target?.scrollIntoView({behavior:'smooth',block:'center'});target?.classList.add('message-highlight');setTimeout(()=>target?.classList.remove('message-highlight'),1400);});body.append(quote);}
     const bubble=el('div','bubble');
@@ -522,7 +529,8 @@ function renderMessages(forceScroll=false) {
     const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
-  if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
+  if(forceScroll&&unreadMark){unreadMark.scrollIntoView({block:'start'});$('#jump-latest').hidden=false;}
+  else if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
 }
 async function sendMessage() {
   if(staged){await sendStaged();return;}
