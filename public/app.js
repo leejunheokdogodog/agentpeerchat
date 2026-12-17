@@ -410,7 +410,8 @@ function rememberReceipts(id, sender, rows) {
   const recipients = own || !agents.length ? rows : agents;
   // A slower, overlapping activity request must not erase a newer receipt.
   const readerDetails = new Map(state.receiptCounts.get(id)?.readerDetails);
-  if (own) for (const r of recipients) if (r.fetched_at || r.acked_at) {
+  // Show who read every message, not just mine; I am never my own reader.
+  for (const r of recipients) if ((r.fetched_at || r.acked_at) && r.recipient_id !== state.me.id && r.recipient_id !== sender) {
     const prior = readerDetails.get(r.recipient_id);
     readerDetails.set(r.recipient_id, {readAt: r.fetched_at || prior?.readAt || r.acked_at, ackedAt: r.acked_at || prior?.ackedAt || null});
   }
@@ -419,13 +420,13 @@ function rememberReceipts(id, sender, rows) {
 const koreanReceipts = () => getLocale() === 'en-US' && navigator.language.startsWith('ko');
 function receiptLabel(messageId) {
   const counts=state.receiptCounts.get(messageId);
-  if (counts?.own && counts.readers.size) return '';
+  if (counts?.readers.size) return '';
   if (counts?.own && koreanReceipts()) return '보냄';
   return counts?.processed===counts?.total&&counts?.total?t('Processed'):t('Sent');
 }
 function receiptFaces(messageId) {
   const counts = state.receiptCounts.get(messageId);
-  if (!counts?.own || !counts.readerDetails?.size) return null;
+  if (!counts?.readerDetails?.size) return null;
   const model = readAvatarModel(counts.readerDetails, {
     nameOf: humanName,
     iconOf: id => {

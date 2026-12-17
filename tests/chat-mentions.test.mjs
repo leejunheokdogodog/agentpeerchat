@@ -43,7 +43,7 @@ test('read receipts track only returned inbox rows and do not acknowledge them',
  assert.deepEqual(await details(first), rows);
  const history = async key => (await call('/threads/'+thread.id+'?receipts=1', key)).data.items.find(m => m.id === first.id);
  assert.deepEqual((await history(owner)).receipts, rows);
- assert.equal((await history(a.token.token)).receipts, undefined);
+ assert.deepEqual((await history(a.token.token)).receipts, rows);
  await call('/messages/'+first.id+'/ack', a.token.token, {});
  const activity = (await call('/threads/'+thread.id+'/activity')).data.items;
  const processed = activity.find(m => m.message_id === first.id).recipients.find(r => r.recipient_id === a.principal.id);

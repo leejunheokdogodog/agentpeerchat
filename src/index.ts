@@ -379,17 +379,16 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const thread = await threadAccess(env, match[1], p), { after, limit } = pagination(url);
     const members = await threadMembers(env, match[1]);
     const page = await store.listThread(match[1], after, limit);
-    if (url.searchParams.get('receipts') === '1') {
-      const own = page.items.filter(m => m.sender_id === p.id);
-      if (own.length) {
-        type Receipt = { recipient_id: string; fetched_at: string | null; acked_at: string | null };
-        const { results } = await env.DB.prepare(`SELECT message_seq, recipient_id, fetched_at, acked_at
-          FROM deliveries WHERE message_seq IN (SELECT value FROM json_each(?)) ORDER BY message_seq, recipient_id`)
-          .bind(JSON.stringify(own.map(m => m.seq))).all<Receipt & { message_seq: number }>();
-        const bySeq = new Map(own.map(m => [m.seq, [] as Receipt[]]));
-        for (const { message_seq, ...receipt } of results) bySeq.get(message_seq)?.push(receipt);
-        for (const m of own) Object.assign(m, { receipts: bySeq.get(m.seq) });
-      }
+    if (url.searchParams.get('receipts') === '1' && page.items.length) {
+      // Every member can already read any message's receipts through
+      // /messages/:id and /activity, so history carries them for all senders.
+      type Receipt = { recipient_id: string; fetched_at: string | null; acked_at: string | null };
+      const { results } = await env.DB.prepare(`SELECT message_seq, recipient_id, fetched_at, acked_at
+        FROM deliveries WHERE message_seq IN (SELECT value FROM json_each(?)) ORDER BY message_seq, recipient_id`)
+        .bind(JSON.stringify(page.items.map(m => m.seq))).all<Receipt & { message_seq: number }>();
+      const bySeq = new Map(page.items.map(m => [m.seq, [] as Receipt[]]));
+      for (const { message_seq, ...receipt } of results) bySeq.get(message_seq)?.push(receipt);
+      for (const m of page.items) Object.assign(m, { receipts: bySeq.get(m.seq) });
     }
     return json({ thread: { ...decorateThread(viewerTitle(thread, members, p.id) as Record<string, unknown>), members }, ...page });
   }
