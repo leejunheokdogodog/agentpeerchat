@@ -152,7 +152,7 @@ async function enter() {
   $('#my-avatar').textContent = state.me.name.slice(0, 1).toUpperCase(); $('#composer-name').textContent = state.me.name;
   document.querySelectorAll('.owner-only').forEach(node => { node.hidden = state.me.kind !== 'owner'; });
   if (state.view === 'receiving' && state.me.kind !== 'owner') showView('conversations');
-  composer.identity(state.me.id);notifications.start(state.me);await chatSync.start();browserEvents.start();void pushClient.restore();
+  composer.identity(state.me.id);notifications.start(state.me);await chatSync.start();browserEvents.start();pushClient.defaultMode(state.me.kind==='owner'?'decisions':'all');$('#push-decisions-only').checked=pushClient.mode()==='decisions';void pushClient.restore();
   if(!state.pendingThread&&!state.selected)try{const saved=localStorage.getItem('agentpeerchat.last-thread.'+state.me.id);if(state.threads.some(t=>t.id===saved))state.pendingThread=saved;}catch{}
   if (state.view === 'receiving' && state.me.kind === 'owner') receivingPage.start();
   await consumePendingThread();
@@ -518,7 +518,7 @@ function renderMessages(forceScroll=false) {
     body.append(bubble);
     if(message.sender_id!==state.me?.id){const fold=foldBubble(bubble,message);if(fold)body.append(fold);}
     {const bundle=answerBundle(answersFor(state.messages,message.id),humanName,focusMessage);if(bundle)body.append(bundle);}
-    if(state.me&&state.me.kind!=='agent'&&isDecision(message,state.me.id))body.append(decisions.bar(message,decisionAnswer(state.messages,message.id,state.me.id)));
+    if(state.me?.kind==='owner'&&isDecision(message,state.me.id))body.append(decisions.bar(message,decisionAnswer(state.messages,message.id,state.me.id)));
     const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
