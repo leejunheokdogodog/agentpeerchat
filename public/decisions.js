@@ -11,12 +11,14 @@ export const ANSWER_MARK=/^(✅ OK|⏸ 보류)$/;
 export const decisionAnswer=(messages,id,meId)=>{const reply=messages.find(m=>m.reply_to===id&&m.sender_id===meId&&m.type==='text'&&typeof m.content==='string'&&ANSWER_MARK.test(m.content));return reply?reply.content:null;};
 const node=(tag,className,text)=>{const item=document.createElement(tag);if(className)item.className=className;if(text!==undefined)item.textContent=text;return item;};
 
+// All OK/보류 answers to one request share an idempotency key, so the server keeps only the first
+// one even when two devices answer at the same moment (the other gets 409).
 export function createDecisions({api,button,onOpen,onAnswered,toast}){
  let items=[],busy=new Set(),last=0,dialog=null;
  async function answer(message,choice){
   if(busy.has(message.id))return;busy.add(message.id);paintAll();
-  try{await api('/messages',{method:'POST',data:{thread_id:message.thread_id,type:'text',content:ANSWERS[choice],reply_to:message.id,mentions:[message.sender_id]},key:'decision-'+choice+'-'+message.id});items=items.filter(item=>item.id!==message.id);toast?.(choice==='ok'?'OK 보냈어요':'보류 보냈어요');await onAnswered?.();}
-  catch(error){toast?.(error.message||'보내지 못했어요');}
+  try{await api('/messages',{method:'POST',data:{thread_id:message.thread_id,type:'text',content:ANSWERS[choice],reply_to:message.id,mentions:[message.sender_id]},key:'decision-'+message.id});items=items.filter(item=>item.id!==message.id);toast?.(choice==='ok'?'OK 보냈어요':'보류 보냈어요');await onAnswered?.();}
+  catch(error){if(error.status===409){items=items.filter(item=>item.id!==message.id);toast?.('이미 다른 기기에서 결정했어요');await onAnswered?.();}else toast?.(error.message||'보내지 못했어요');}
   finally{busy.delete(message.id);paint();paintAll();}
  }
  function bar(message,answered){

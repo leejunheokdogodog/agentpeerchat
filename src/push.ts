@@ -41,9 +41,10 @@ export async function pushRoutes(request:Request,env:Env,path:string,principal:s
  ON CONFLICT(endpoint_hash) DO UPDATE SET token_id=excluded.token_id,p256dh=excluded.p256dh,auth=excluded.auth,language=excluded.language,updated_at=excluded.updated_at${withMode?',push_mode=excluded.push_mode':''} WHERE push_subscriptions.principal_id=excluded.principal_id`)
  .bind(...[digest,principal,token,endpoint,p256dh,auth,language,now,...(withMode?[mode]:[]),principal,digest]).run();
  // Tolerate an instance whose push_mode migration has not been applied yet.
- let result;try{result=await upsert(true);}catch(error){if(!missingMode(error))throw error;result=await upsert(false);}
+ let result,applied=mode;try{result=await upsert(true);}catch(error){if(!missingMode(error))throw error;result=await upsert(false);applied='all';}
  if(!result.meta.changes)fail(409,'subscription_limit','Remove an old notification subscription before adding another.');
- return Response.json({ok:true},{status:201,headers:{'Cache-Control':'no-store'}});
+ // Report the mode actually stored, so the client can tell when its choice did not apply.
+ return Response.json({ok:true,mode:applied},{status:201,headers:{'Cache-Control':'no-store'}});
 }
 export async function notifyPush(env:Env,recipients:string[],thread:string,origin:string,send:typeof fetch=fetch,{decision=false}:{decision?:boolean}={}){
  if(!recipients.length)return;

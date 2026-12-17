@@ -528,8 +528,13 @@ test('only an explicit OK/보류 from the owner closes a decision request; other
     assert.equal(await open(), true, content);
   }
   assert.deepEqual((await call('/decisions', { key: asker.key })).data.items, []);
-  assert.equal((await call('/messages', { method: 'POST', idempotency: 'decision-ok', body: { thread_id: room.data.thread.id, type: 'text', content: '✅ OK', reply_to: ask.data.message.id } })).status, 201);
+  // Two devices answering at once share the per-request key: only the first answer is stored.
+  const answer = content => call('/messages', { method: 'POST', idempotency: 'decision-' + ask.data.message.id, body: { thread_id: room.data.thread.id, type: 'text', content, reply_to: ask.data.message.id } });
+  const [first, second] = await Promise.all([answer('✅ OK'), answer('⏸ 보류')]);
+  assert.deepEqual([first.status, second.status].sort(), [201, 409]);
   assert.equal(await open(), false);
+  const thread = await call(`/threads/${room.data.thread.id}`);
+  assert.equal(thread.data.items.filter(m => m.reply_to === ask.data.message.id && ['✅ OK', '⏸ 보류'].includes(m.content)).length, 1);
 });
 
 test('principal cap is enforced atomically, so the directory never silently truncates new identities', async () => {
