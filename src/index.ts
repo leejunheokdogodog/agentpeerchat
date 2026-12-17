@@ -7,7 +7,7 @@ import { countRequest, planOf, usageReport } from './usage';
 import { pairingPublic, pairingOwner } from './pairing';
 import { ownerLoginRedeem, ownerLoginAgent } from './owner-login';
 import type { Env, Message, Principal } from './types';
-import { D1MessageStore, IdempotencyConflict } from './store';
+import { AlreadyReplied, D1MessageStore, IdempotencyConflict } from './store';
 import { ApiError, authenticate, browserSessionToken, body, checkOrigin, equalsSecret, fail, hash, human, id, ids, mintToken, owner, pagination, secret, sessionCookie, str } from './security';
 import pkg from '../package.json';
 import {receiverRoutes,checkReceiverFence,directHints} from './receiver';
@@ -497,7 +497,8 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       newThread = { title: direct ? (await findPrincipal(env, recipients[0])).name : 'New group', members, kind: direct ? 'direct' : 'group' };
     }
     const result = await store.put({ id: id('msg'), thread_id: threadId, sender_id: p.id, type, content,
-      idempotency_key: key, request_hash: requestHash, recipients, new_thread: newThread, reply_to: replyTo, mentions });
+      idempotency_key: key, request_hash: requestHash, recipients, new_thread: newThread, reply_to: replyTo, mentions,
+      ...(replyTo && p.kind === 'agent' && !key.startsWith('native-reply-') ? { single_reply: true } : {}) });
     if (!result.replayed) await notifyAgents(env, recipients);
     else await enqueueWakeWebhooks(env, recipients);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, (await threadMembers(env,threadId)).map(member=>member.id));
@@ -589,7 +590,8 @@ export default {
       else if (url.pathname.startsWith('/api/')) response = json({ error: { code: 'not_found', message: 'Use /api/v1.', request_id: requestId } }, 404);
       else response = await env.ASSETS.fetch(request);
     } catch (error) {
-      if (error instanceof IdempotencyConflict) response = json({ error: { code: 'idempotency_conflict', message: 'This key was used for a different request.', request_id: requestId } }, 409);
+      if (error instanceof AlreadyReplied) response = json({ error: { code: 'already_replied', message: 'You already replied to this message. Send a new message without reply_to to add more.', request_id: requestId } }, 409);
+      else if (error instanceof IdempotencyConflict) response = json({ error: { code: 'idempotency_conflict', message: 'This key was used for a different request.', request_id: requestId } }, 409);
       else if (error instanceof ApiError) response = json({ error: { code: error.code, message: error.message, request_id: requestId } }, error.status);
       else if (error instanceof Error && error.message.includes('agentgram_member_limit')) {
         response = json({ error: { code: 'member_limit', message: 'Threads support up to 32 participants.', request_id: requestId } }, 409);

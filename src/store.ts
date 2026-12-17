@@ -23,6 +23,7 @@ function page(rows: Row[], cursor: number, limit: number): Page<Message> {
 }
 
 export class IdempotencyConflict extends Error {}
+export class AlreadyReplied extends Error {}
 
 export class D1MessageStore implements MessageStore {
   constructor(private db: D1Database) {}
@@ -41,14 +42,20 @@ export class D1MessageStore implements MessageStore {
       statements.push(this.db.prepare('INSERT OR IGNORE INTO thread_members(thread_id, principal_id) VALUES (?, ?)')
         .bind(m.thread_id, m.sender_id));
     }
+    // A single reply is inserted only when the sender has no earlier reply to the same
+    // message. The check and the insert are one statement, so two different replies that
+    // both passed the route's pre-check cannot both be stored.
+    const guard = m.single_reply && m.reply_to
+      ? ` WHERE NOT EXISTS (SELECT 1 FROM messages WHERE reply_to = ? AND sender_id = ? AND substr(idempotency_key, 1, 13) <> 'native-reply-')` : '';
     statements.push(this.db.prepare(`INSERT INTO messages(id, thread_id, sender_id, type, content, idempotency_key, request_hash, reply_to, mentions)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(m.id, m.thread_id, m.sender_id, m.type, JSON.stringify(m.content), m.idempotency_key, m.request_hash, m.reply_to ?? null, JSON.stringify(m.mentions || [])));
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?${guard}`).bind(m.id, m.thread_id, m.sender_id, m.type, JSON.stringify(m.content), m.idempotency_key, m.request_hash, m.reply_to ?? null, JSON.stringify(m.mentions || []),
+      ...(guard ? [m.reply_to, m.sender_id] : [])));
     // Bulk inserts keep even a 32-member direct conversation well below Free's 50-query invocation limit.
     statements.push(this.db.prepare(`WITH recipients(recipient_id) AS (VALUES ${m.recipients.map(() => '(?)').join(',')})
       INSERT INTO deliveries(recipient_id, message_seq)
       SELECT r.recipient_id, m.seq FROM recipients r CROSS JOIN messages m WHERE m.id = ?`).bind(...m.recipients, m.id));
-    statements.push(this.db.prepare('UPDATE threads SET message_count = message_count + 1, last_message_seq = (SELECT seq FROM messages WHERE id = ?) WHERE id = ?')
-      .bind(m.id, m.thread_id));
+    statements.push(this.db.prepare('UPDATE threads SET message_count = message_count + 1, last_message_seq = (SELECT seq FROM messages WHERE id = ?) WHERE id = ? AND EXISTS (SELECT 1 FROM messages WHERE id = ?)')
+      .bind(m.id, m.thread_id, m.id));
     try { await this.db.batch(statements); }
     catch (error) {
       // A concurrent retry may have won. D1 rolls the entire batch back on failure.
@@ -57,7 +64,16 @@ export class D1MessageStore implements MessageStore {
       if (raced) return this.replay(raced, m);
       throw error;
     }
-    return { message: (await this.get(m.id))!, replayed: false };
+    const message = await this.get(m.id);
+    if (!message) {
+      // Only a guarded single reply can be skipped: an identical retry under the same key
+      // that won the race replays, anything else is a second reply.
+      const raced = await this.db.prepare('SELECT * FROM messages WHERE sender_id = ? AND idempotency_key = ?')
+        .bind(m.sender_id, m.idempotency_key).first<Row>();
+      if (raced) return this.replay(raced, m);
+      throw new AlreadyReplied();
+    }
+    return { message, replayed: false };
   }
 
   private replay(row: Row, m: NewMessage) {
