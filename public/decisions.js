@@ -1,12 +1,14 @@
 // Decision requests: an agent starts a text message with "[결정 요청]" (also
-// "[결정]" or "[Decision]"). People get one-tap OK / 보류 buttons under it and a
+// "[결정]" or "[Decision]"). The owner gets one-tap OK / 보류 buttons under it and a
 // "결정 대기" inbox listing every request they have not answered yet. An answer
 // is an ordinary reply that mentions the requester, so agents receive it
 // through their normal mailbox.
 export const DECISION_MARK=/^\s*\[(결정 요청|결정요청|결정|Decision)\]\s*/;
 export const ANSWERS={ok:'✅ OK',hold:'⏸ 보류'};
 export const isDecision=(message,meId)=>message?.type==='text'&&typeof message.content==='string'&&message.sender_id!==meId&&DECISION_MARK.test(message.content);
-export const decisionAnswer=(messages,id,meId)=>{const reply=messages.find(m=>m.reply_to===id&&m.sender_id===meId);return reply?(typeof reply.content==='string'?reply.content:'답장함'):null;};
+// Only an explicit OK / 보류 reply closes a request; a follow-up question does not.
+export const ANSWER_MARK=/^\s*(✅ OK|⏸ 보류)/;
+export const decisionAnswer=(messages,id,meId)=>{const reply=messages.find(m=>m.reply_to===id&&m.sender_id===meId&&m.type==='text'&&typeof m.content==='string'&&ANSWER_MARK.test(m.content));return reply?reply.content:null;};
 const node=(tag,className,text)=>{const item=document.createElement(tag);if(className)item.className=className;if(text!==undefined)item.textContent=text;return item;};
 
 export function createDecisions({api,button,onOpen,onAnswered,toast}){

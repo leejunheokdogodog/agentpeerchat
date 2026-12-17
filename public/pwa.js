@@ -38,6 +38,8 @@ export function createPushClient({api,experience,language=()=> 'en',storage=glob
   await api('/push/subscriptions',{method:'POST',data:{...subscription.toJSON(),language:language(),mode:mode()}});registered=true;return true;
  }
  return {async enable(){active=true;if(!('Notification'in globalThis)||!('PushManager'in globalThis))return false;return subscribe();},async restore(){active=true;if(globalThis.Notification?.permission==='granted')try{return await subscribe();}catch{}return false;},enabled:()=>active&&registered,mode,
+ // Plan default: the owner's phone rings only for decision requests until they choose otherwise.
+ defaultMode(fallback){try{if(storage&&storage.getItem(MODE_KEY)===null)storage.setItem(MODE_KEY,fallback==='decisions'?'decisions':'all');}catch{}},
  // Phone notifications for every message, or only for decision requests.
  async setMode(next){try{storage?.setItem(MODE_KEY,next==='decisions'?'decisions':'all');}catch{}if(registered)try{await subscribe();}catch{}},
  async stop(){active=false;registered=false;try{const registration=await experience.ready(),subscription=await registration?.pushManager?.getSubscription();if(subscription){await api('/push/subscriptions',{method:'DELETE',data:{endpoint:subscription.endpoint}});await subscription.unsubscribe();}}catch{}}};

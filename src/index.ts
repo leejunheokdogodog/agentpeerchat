@@ -316,16 +316,18 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     return json({ thread: { ...decorateThread(viewerTitle(await threadAccess(env, threadId, p), threadMembersList, p.id) as Record<string, unknown>), members: threadMembersList } }, 201);
   }
   if (path === '/decisions' && method === 'GET') {
-    // Open decision requests: text messages that start with "[결정 요청]" (or
-    // "[결정]" / "[Decision]") which the viewer has not replied to yet.
+    // Open decision requests for the owner: text messages that start with
+    // "[결정 요청]" (or "[결정]" / "[Decision]") without an explicit ✅ OK / ⏸ 보류
+    // reply from the owner. Ordinary replies such as questions don't close them.
+    if (p.kind !== 'owner') return json({ items: [] });
     const { results } = await env.DB.prepare(`SELECT m.id, m.seq, m.thread_id, m.sender_id, json(m.content) AS content, m.created_at,
       t.title AS thread_title, s.name AS sender_name
       FROM messages m JOIN threads t ON t.id = m.thread_id JOIN principals s ON s.id = m.sender_id
       WHERE m.type = 'text' AND m.sender_id <> ?
         AND (m.content LIKE '"[결정 요청]%' OR m.content LIKE '"[결정요청]%' OR m.content LIKE '"[결정]%' OR m.content LIKE '"[Decision]%')
-        AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id AND r.sender_id = ?)
-        ${p.kind === 'agent' ? 'AND EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = m.thread_id AND tm.principal_id = ?)' : ''}
-      ORDER BY m.seq DESC LIMIT 50`).bind(p.id, p.id, ...(p.kind === 'agent' ? [p.id] : [])).all<{ content: string }>();
+        AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id AND r.sender_id = ? AND r.type = 'text'
+          AND (r.content LIKE '"✅ OK%' OR r.content LIKE '"⏸ 보류%'))
+      ORDER BY m.seq DESC LIMIT 50`).bind(p.id, p.id).all<{ content: string }>();
     return json({ items: results.map(row => ({ ...row, content: JSON.parse(row.content) })) });
   }
   if (path === '/threads' && method === 'GET') {
