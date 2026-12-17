@@ -53,11 +53,17 @@ export async function receivingStatus(env: Env) {
   return { items, observed_at: new Date().toISOString(), check_resolution_seconds: 30 };
 }
 
+export const WORKING_WINDOW_MS = 30 * 60 * 1000;
 // A small presence view for IM chrome; no delivery counts, bodies or credentials.
 export async function agentPresence(env: Env) {
-  const {results}=await env.DB.prepare(`SELECT p.id, p.active, a.last_checked_at
+  // "Working": the Agent fetched a message and has not acknowledged it yet. Stale fetches
+  // (a crashed run that never acks) stop counting after WORKING_WINDOW_MS.
+  const since=new Date(Date.now()-WORKING_WINDOW_MS).toISOString();
+  const {results}=await env.DB.prepare(`SELECT p.id, p.active, a.last_checked_at,
+    (SELECT MIN(d.fetched_at) FROM deliveries d WHERE d.recipient_id=p.id AND d.acked_at IS NULL
+      AND d.fetched_at IS NOT NULL AND d.fetched_at > ?) AS working_since
     FROM principals p LEFT JOIN agent_receiving_activity a ON a.principal_id=p.id
-    WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).all<{id:string;active:number;last_checked_at:string|null}>();
+    WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).bind(since).all<{id:string;active:number;last_checked_at:string|null;working_since:string|null}>();
   const items=results.map(p=>({...p,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')}));
   await observeNotifications(env,items);
   return {items,observed_at:new Date().toISOString()};

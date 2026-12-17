@@ -49,6 +49,21 @@ test('read receipts track only returned inbox rows and do not acknowledge them',
  assert.equal(processed.fetched_at, reader.fetched_at);
  assert.ok(processed.acked_at);
 });
+test('presence marks an Agent working while a fetched message is unacknowledged', async () => {
+ const working = async () => (await call('/agents/presence')).data.items.find(p => p.id === a.principal.id).working_since;
+ const fetchAll = async () => (await call('/inbox?limit=100', a.token.token)).data.items.filter(m => !m.acked_at);
+ for (const m of await fetchAll()) await call('/messages/'+m.id+'/ack', a.token.token, {});
+ assert.equal(await working(), null);
+ await call('/messages', owner, {thread_id:thread.id,type:'text',content:'Busy?'});
+ assert.equal(await working(), null);
+ const pending = await fetchAll();
+ assert.ok(pending.length);
+ assert.ok(await working());
+ const presence = JSON.stringify((await call('/agents/presence')).data);
+ assert.ok(!presence.includes('Busy?'));
+ for (const m of pending) await call('/messages/'+m.id+'/ack', a.token.token, {});
+ assert.equal(await working(), null);
+});
 test('mentions validate membership, active state, type and idempotency without changing legacy broadcasts',async()=>{
  const baseline=(await call('/threads/'+thread.id)).data.items.length;
  for(const mentions of [null,'Muse',[outsider.principal.id],[(await call('/me')).data.principal.id]])assert.equal((await call('/messages',owner,{thread_id:thread.id,type:'text',content:'invalid',mentions})).status,400);

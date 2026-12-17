@@ -197,8 +197,9 @@ async function refreshPresence(isCurrent){
   catch{if(isCurrent())state.presenceAt=0;}
 }
 function presenceFor(person){return agentPresence(person,state.presence.get(person.id),state.presenceAt);}
-function presenceLabel(person){const status=presenceFor(person),record=state.presence.get(person.id);return `${person.name}: ${t(status.label)}`+(record?.last_checked_at?` · ${t('Last inbox check')}: ${new Date(record.last_checked_at).toLocaleString(getLocale())}`:'');}
-function presenceBadge(person,withName=false){const status=presenceFor(person),badge=el('span',`agent-presence ${status.state}`);badge.append(el('span','presence-dot'),document.createTextNode((withName?person.name+' · ':'')+t(status.label)));badge.title=presenceLabel(person);return badge;}
+function statusText(status){return status.state==='working'&&koreanReceipts()?'작업중':t(status.label);}
+function presenceLabel(person){const status=presenceFor(person),record=state.presence.get(person.id);return `${person.name}: ${statusText(status)}`+(record?.last_checked_at?` · ${t('Last inbox check')}: ${new Date(record.last_checked_at).toLocaleString(getLocale())}`:'');}
+function presenceBadge(person,withName=false){const status=presenceFor(person),badge=el('span',`agent-presence ${status.state}`);badge.append(el('span','presence-dot'),document.createTextNode((withName?person.name+' · ':'')+statusText(status)));badge.title=presenceLabel(person);return badge;}
 function renderChatPresence(){
  const target=$('#chat-receiving');target.replaceChildren();const agents=state.members.filter(p=>p.kind==='agent');
  for(const person of agents.slice(0,3))target.append(presenceBadge(person,agents.length>1));
@@ -821,7 +822,7 @@ function personAvatar(person) {
   colorAvatar(avatar, person.name); avatar.title = person.name;
   const icon = avatarIcon(person);
   if (icon) { const image = el('img'); image.src = icon.startsWith('/') ? appBase + icon : icon; image.alt = ''; avatar.replaceChildren(image); }
-  if(person.kind==='agent'){const status=presenceFor(person),dot=el('span',`avatar-presence presence-dot ${status.state}`);dot.dataset.agentPresence=person.id;dot.setAttribute('aria-label',t(status.label));dot.title=presenceLabel(person);avatar.append(dot);}
+  if(person.kind==='agent'){const status=presenceFor(person),dot=el('span',`avatar-presence presence-dot ${status.state}`);avatar.classList.toggle('working',status.state==='working');dot.dataset.agentPresence=person.id;dot.setAttribute('aria-label',statusText(status));dot.title=presenceLabel(person);avatar.append(dot);}
   return avatar;
 }
 function messagePreview(last) {
