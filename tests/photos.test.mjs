@@ -78,11 +78,12 @@ test('a member can send a photo, other members can fetch it, and text sends stay
   assert.equal((await call(`/threads/${directId}/photos`, { method: 'POST', idempotency: 'bad-bytes', type: 'image/png', body: Buffer.from('not-a-photo') })).status, 400);
   assert.equal((await call(`/threads/${directId}/photo`, { method: 'POST', type: 'image/png', body: png })).status, 400);
   const notes = Buffer.from('hello file');
-  const file = await call(`/threads/${directId}/files?name=${encodeURIComponent('notes.txt')}`, { method: 'POST', idempotency: 'file-1', type: 'text/plain', body: notes });
+  const file = await call(`/threads/${directId}/files?name=notes.txt&caption=${encodeURIComponent('설명 & +')}`, { method: 'POST', idempotency: 'file-1', type: 'text/plain', body: notes });
   assert.equal(file.status, 201);
   assert.equal(file.data.message.type, 'artifact');
   assert.equal(file.data.message.content.media, 'file');
   assert.equal(file.data.message.content.name, 'notes.txt');
+  assert.equal(file.data.message.content.caption, '설명 & +');
   assert.match(file.data.message.content.note, /file was sent/i);
   const downloaded = await call(new URL(file.data.message.content.url).pathname.replace('/api/v1', ''), { key: agentKey });
   assert.equal(downloaded.status, 200);

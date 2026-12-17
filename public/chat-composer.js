@@ -27,7 +27,7 @@ export function createComposer({input,form,popup,mentionButton,replyBar,replyNam
   function update() {
     resize(); const bytes = new TextEncoder().encode(input.value).length;
     const pendingAttachment = input.dataset.attachment === '1';
-    send.disabled = globalThis.navigator?.onLine===false || busy || !enabled || (!input.value.trim() && !pendingAttachment) || bytes > 16384;
+    send.disabled = input.dataset?.uploading==='1' || globalThis.navigator?.onLine===false || busy || !enabled || (!input.value.trim() && !pendingAttachment) || bytes > 16384;
     input.disabled = !enabled; mentionButton.disabled = !enabled || !members().length;
     counter.hidden = bytes < 14000; counter.textContent = `${bytes.toLocaleString()} / 16,384`; counter.classList.toggle('over-limit',bytes > 16384);
     const targets = payload().mentions || [];

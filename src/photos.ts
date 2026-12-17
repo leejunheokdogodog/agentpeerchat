@@ -202,11 +202,12 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     if (!members.some(member => member.id === principal.id)) fail(403, thread.kind === 'direct' ? 'direct_observer' : 'forbidden', thread.kind === 'direct' ? 'You can observe this conversation; create a group to join it.' : 'Join this conversation before sending a file.');
     const recipients = members.filter(member => member.id !== principal.id && member.active).map(member => member.id);
     if (!recipients.length) fail(400, 'no_recipients', 'The thread has no other active participants.');
+    const caption = captionOf(url);
     const file = await readBounded(request);
     if (SAFE_IMAGE.has(file.type) || sniff(file.bytes)) fail(400, 'invalid_file', 'Send photos with the photo upload.');
     const name = attachmentName(url);
     const mediaId = `pho_${(await hash(`${principal.id}:file:${key}`)).slice(0, 32)}`;
-    const content = { url: `${url.origin}/api/v1/media/${mediaId}`, name, media: 'file', content_type: file.type, bytes: file.bytes.byteLength, sha256: file.digest, note: FILE_NOTE };
+    const content = { url: `${url.origin}/api/v1/media/${mediaId}`, name, media: 'file', content_type: file.type, bytes: file.bytes.byteLength, sha256: file.digest, note: FILE_NOTE, ...(caption ? { caption } : {}) };
     const requestHash = await hash(JSON.stringify({ destination: thread.id, type: 'artifact', content }));
     const existing = await env.DB.prepare('SELECT id, request_hash FROM messages WHERE sender_id = ? AND idempotency_key = ?').bind(principal.id, key).first<{ id: string; request_hash: string }>();
     if (existing) {
