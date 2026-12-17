@@ -530,7 +530,9 @@ function renderMessages(forceScroll=false) {
     const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
-  if(forceScroll&&unreadMark){unreadMark.scrollIntoView({block:'start'});$('#jump-latest').hidden=false;}
+  // Jump to the unread divider only on the first render after opening the room; later forced
+  // renders (e.g. after sending a reply) keep the usual scroll-to-latest behaviour.
+  if(forceScroll&&unreadMark&&!state.unread.jumped){state.unread.jumped=true;unreadMark.scrollIntoView({block:'start'});$('#jump-latest').hidden=false;}
   else if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
 }
 async function sendMessage() {
