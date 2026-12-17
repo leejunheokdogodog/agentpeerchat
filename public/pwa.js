@@ -8,6 +8,9 @@ export function createAppExperience({installButton,settingsButton,banner,showHel
  const install=async()=>{if(standalone()){showHelp(t('App installed'),t('You’re already using the app.'));return;}if(deferred){const event=deferred;deferred=null;await event.prompt();await event.userChoice;installButton.hidden=true;}else showHelp(t('Install app'),t(/iPhone|iPad|iPod/.test(navigator.userAgent)?'Open this site in Safari, tap Share, then Add to Home Screen.':'In Chrome, open the ⋮ menu and choose Install app or Add to Home screen.'));};
  installButton.addEventListener('click',()=>void install());settingsButton.addEventListener('click',()=>void install());window.addEventListener('online',()=>{connectivity();void onResume();});window.addEventListener('offline',connectivity);window.addEventListener('pageshow',()=>{viewport();if(navigator.onLine!==false)void onResume();});window.addEventListener('resize',viewport);window.visualViewport?.addEventListener('resize',viewport);window.visualViewport?.addEventListener('scroll',viewport);
  navigator.serviceWorker?.addEventListener('message',event=>{if(event.data?.type==='mailbox_changed')void onPush();});
+ // A deploy installs a new shell in the background; reload once so the page
+ // stops running the previous release's cached scripts. Drafts are saved.
+ if(navigator.serviceWorker?.controller){let reloaded=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!reloaded){reloaded=true;location.reload();}});}
  if('serviceWorker'in navigator&&isSecureContext){registration=navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'}).catch(()=>null);}
  viewport();translate();return {ready:()=>registration||Promise.resolve(null),translate};
 }
