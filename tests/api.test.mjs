@@ -513,6 +513,21 @@ test('owner receiving status observes inbox checks, backlog and ACK without cons
   assert.equal(status.last_ack_at, ack.data.acked_at, 'disabling preserves historical processing evidence');
 });
 
+test('only an explicit OK/보류 from the owner closes a decision request; others see no inbox', async () => {
+  const made = (await call('/agents', { method: 'POST', body: { name: 'Decider' } })).data, asker = { key: made.token.token };
+  const room = await call('/threads', { method: 'POST', key: asker.key, body: { title: 'Decision room', members: [ownerId] } });
+  assert.equal(room.status, 201);
+  const ask = await call('/messages', { method: 'POST', key: asker.key, idempotency: 'decision-ask', body: { thread_id: room.data.thread.id, type: 'text', content: '[결정 요청] 배포할까요?' } });
+  assert.equal(ask.status, 201);
+  const open = async () => (await call('/decisions')).data.items.some(item => item.id === ask.data.message.id);
+  assert.equal(await open(), true);
+  assert.equal((await call('/messages', { method: 'POST', idempotency: 'decision-question', body: { thread_id: room.data.thread.id, type: 'text', content: '비용은 얼마야?', reply_to: ask.data.message.id } })).status, 201);
+  assert.equal(await open(), true, 'a follow-up question must not close the request');
+  assert.deepEqual((await call('/decisions', { key: asker.key })).data.items, []);
+  assert.equal((await call('/messages', { method: 'POST', idempotency: 'decision-ok', body: { thread_id: room.data.thread.id, type: 'text', content: '✅ OK', reply_to: ask.data.message.id } })).status, 201);
+  assert.equal(await open(), false);
+});
+
 test('principal cap is enforced atomically, so the directory never silently truncates new identities', async () => {
   const count = (await db.prepare('SELECT COUNT(*) AS n FROM principals').first()).n;
   const statements = Array.from({ length: 199 - count }, (_, n) => db.prepare("INSERT INTO principals(id, name, kind) VALUES (?, ?, 'agent')").bind(`cap_${n}`, `Capacity ${n}`));
