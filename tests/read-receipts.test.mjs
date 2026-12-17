@@ -62,6 +62,6 @@ test('read avatars use profile photos, fall back to an initial, and collapse the
 test('read avatar styles stay circular on desktop and mobile', async () => {
   const css = await readFile('public/chat-workspace.css', 'utf8');
   assert.match(css, /\.read-face\{[^}]*border-radius:50%/);
-  assert.match(css, /@media\(max-width:800px\)\{\.read-face\{[^}]*width:22px/);
+  assert.match(css, /@media\(max-width:800px\)\{\.read-face\{[^}]*width:24px/);
   assert.match(css, /\.read-more\{[^}]*border-radius:999px/);
 });
