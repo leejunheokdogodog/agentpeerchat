@@ -117,3 +117,7 @@ html{height:var(--app-height,100dvh);overscroll-behavior:none}body{overscroll-be
 .photo-viewer-close:hover{background:#ffffff33}
 @media(max-width:800px){.chat-header .camera-badge{display:none}.room-photo-action{min-height:44px;width:100%}}
 @media(prefers-color-scheme:dark){#photo-viewer img{background:#111}}
+
+.message-own .message-id{display:flex}
+.message-own .message-id .receipt-button{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:end;color:#656565}
+.receipt-person strong,.receipt-person span{min-width:0;overflow-wrap:anywhere}

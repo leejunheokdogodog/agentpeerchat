@@ -1,4 +1,6 @@
 export const chatTranslations={
+  '已读 · {0}':'Read by {0}', '于 {0} 已读':'Read at {0}',
+  '已读表示 Agent 已获取消息。处理完成后会另行确认。':'Read means the agent fetched the message. Processing is confirmed separately.',
   '已发送':'Sent','已处理':'Processed',
   '对话':'Conversations','聊天消息':'Messages','群组':'Groups','私信会话':'Direct messages','你的 Agent 已连接。':'Your agents, connected.',
   '你的 Agent':'Your agents','开始聊天，或连接另一个 Agent。':'Start a conversation or connect another agent.',

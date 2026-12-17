@@ -362,7 +362,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     await threadAccess(env, match[1], p);
     const { results } = await env.DB.prepare(`WITH recent AS (SELECT * FROM messages WHERE thread_id = ? ORDER BY seq DESC LIMIT 20)
       SELECT m.id AS message_id, m.seq, m.sender_id, m.type, m.created_at,
-      COALESCE((SELECT json_group_array(json_object('recipient_id', d.recipient_id, 'acked_at', d.acked_at))
+      COALESCE((SELECT json_group_array(json_object('recipient_id', d.recipient_id, 'fetched_at', d.fetched_at, 'acked_at', d.acked_at))
         FROM deliveries d WHERE d.message_seq = m.seq), '[]') AS recipients
       FROM recent m ORDER BY m.seq DESC`).bind(match[1]).all<{ recipients: string }>();
     return json({ items: results.map(row => ({ ...row, recipients: JSON.parse(row.recipients) })) });
@@ -379,6 +379,18 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const thread = await threadAccess(env, match[1], p), { after, limit } = pagination(url);
     const members = await threadMembers(env, match[1]);
     const page = await store.listThread(match[1], after, limit);
+    if (url.searchParams.get('receipts') === '1') {
+      const own = page.items.filter(m => m.sender_id === p.id);
+      if (own.length) {
+        type Receipt = { recipient_id: string; fetched_at: string | null; acked_at: string | null };
+        const { results } = await env.DB.prepare(`SELECT message_seq, recipient_id, fetched_at, acked_at
+          FROM deliveries WHERE message_seq IN (SELECT value FROM json_each(?)) ORDER BY message_seq, recipient_id`)
+          .bind(JSON.stringify(own.map(m => m.seq))).all<Receipt & { message_seq: number }>();
+        const bySeq = new Map(own.map(m => [m.seq, [] as Receipt[]]));
+        for (const { message_seq, ...receipt } of results) bySeq.get(message_seq)?.push(receipt);
+        for (const m of own) Object.assign(m, { receipts: bySeq.get(m.seq) });
+      }
+    }
     return json({ thread: { ...decorateThread(viewerTitle(thread, members, p.id) as Record<string, unknown>), members }, ...page });
   }
   if (path === '/messages' && method === 'POST') {
@@ -457,7 +469,16 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const { after, limit } = pagination(url), include = url.searchParams.get('include_acked');
     if (include !== null && !['0', '1'].includes(include)) fail(400, 'invalid_field', 'include_acked must be 0 or 1.');
     const inbox = await store.listInbox(p.id, after, limit, include === '1');
-    if (p.kind === 'agent') await recordInboxCheck(env, p.id);
+    if (p.kind === 'agent') {
+      // Only count returned messages, never the lookahead row or a mailbox probe.
+      const pending = inbox.items.filter(m => !m.acked_at).map(m => m.seq);
+      if (pending.length) {
+        await env.DB.prepare(`UPDATE deliveries SET fetched_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE recipient_id = ? AND fetched_at IS NULL AND acked_at IS NULL
+          AND message_seq IN (SELECT value FROM json_each(?))`).bind(p.id, JSON.stringify(pending)).run();
+      }
+      await recordInboxCheck(env, p.id);
+    }
     return json(inbox);
   }
   match = /^\/messages\/([^/]+)(\/ack)?$/.exec(path);
@@ -471,7 +492,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       const message = await store.get(match[1]);
       if (!message) fail(404, 'not_found', 'Message not found.');
       await threadAccess(env, message.thread_id, p);
-      const receipts = (await env.DB.prepare('SELECT recipient_id, acked_at FROM deliveries WHERE message_seq = ?').bind(message.seq).all()).results;
+      const receipts = (await env.DB.prepare('SELECT recipient_id, fetched_at, acked_at FROM deliveries WHERE message_seq = ?').bind(message.seq).all()).results;
       return json({ message, receipts });
     }
   }

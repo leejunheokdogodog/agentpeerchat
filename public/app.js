@@ -288,7 +288,7 @@ async function selectThread(threadId) {
 }
 async function loadMessages(forceScroll = false) {
   const threadId = state.selected, cursor = state.cursor, me = state.me;
-  const result = await allPages(`/threads/${threadId}`, cursor);
+  const result = await allPages(`/threads/${threadId}?receipts=1`, cursor);
   if (state.me !== me || state.selected !== threadId || state.cursor !== cursor) return;
   $('#chat-title').textContent = chatName(result.last.thread,state.me.id);
   $('#chat-members').textContent = conversationSubtitle(result.last.thread);
@@ -305,6 +305,7 @@ async function loadMessages(forceScroll = false) {
   notifications.read(result.last.thread,{force:forceScroll});renderThreads();
   renderMembers();renderChatPresence();
   if (result.items.length || forceScroll) {
+    for (const m of result.items) if (m.receipts) rememberReceipts(m.id, m.sender_id, m.receipts);
     state.messages.push(...result.items); state.cursor = result.next_cursor;
     renderMessages(forceScroll);
   }
@@ -342,13 +343,14 @@ async function loadActivity(threadId) {
   const me = state.me;
   const activity = (await api(`/threads/${threadId}/activity`)).items;
   if (state.me !== me || state.selected !== threadId) return;
+  const list = $('#message-list');
+  const pinned = list.scrollHeight - list.scrollTop - list.clientHeight < 5;
   for (const item of activity) {
-    const agents = item.recipients.filter(r => state.principals.find(p => p.id === r.recipient_id)?.kind === 'agent');
-    const recipients = agents.length ? agents : item.recipients;
-    state.receiptCounts.set(item.message_id, { total: recipients.length, processed: recipients.filter(r => r.acked_at).length });
-    const button = document.querySelector(`[data-message-id="${item.message_id}"] .receipt-button`);
-    if (button) button.textContent = receiptLabel(item.message_id);
+    rememberReceipts(item.message_id, item.sender_id, item.recipients);
+    updateReceiptButton(item.message_id);
   }
+  if (pinned) list.scrollTop = list.scrollHeight;
+  scheduleReceiptRefresh(threadId, activity);
   if (!state.inspector) return;
   $('#activity-list').replaceChildren();
   if (!activity.length) $('#activity-list').append(el('p', 'fine', t("还没有消息。")));
@@ -371,16 +373,66 @@ $('#add-members').addEventListener('click', () => {
   for (const p of choices) { const label = el('label'), input = el('input'); input.type = 'checkbox'; input.name = 'members'; input.value = p.id; label.append(input, document.createTextNode(`${p.name} · ${p.kind}`)); wrapper.append(label); }
   $('#modal-fields').append(wrapper); $('#modal-submit').textContent = t("Add participants");
 });
+let receiptTimer;
+function scheduleReceiptRefresh(threadId, activity) {
+  clearTimeout(receiptTimer);
+  const waiting = activity.some(item => item.sender_id === state.me.id &&
+    Date.now() - Date.parse(item.created_at) < 90000 &&
+    item.recipients.some(r => !r.fetched_at && !r.acked_at));
+  if (!waiting) return;
+  receiptTimer = setTimeout(() => {
+    if (state.me && state.selected === threadId && !document.hidden && navigator.onLine !== false)
+      void loadActivity(threadId).catch(() => {}); // Normal sync also retries.
+  }, 5000);
+}
+function rememberReceipts(id, sender, rows) {
+  const own = sender === state.me.id;
+  const agents = rows.filter(r => state.principals.some(p => p.id === r.recipient_id && p.kind === 'agent'));
+  const recipients = own || !agents.length ? rows : agents;
+  // A slower, overlapping activity request must not erase a newer receipt.
+  const readers = new Set(state.receiptCounts.get(id)?.readers);
+  if (own) for (const r of recipients) if (r.fetched_at || r.acked_at) readers.add(r.recipient_id);
+  state.receiptCounts.set(id, {own, readers, total: recipients.length, processed: recipients.filter(r => r.acked_at).length});
+}
+const koreanReceipts = () => getLocale() === 'en-US' && navigator.language.startsWith('ko');
 function receiptLabel(messageId) {
   const counts=state.receiptCounts.get(messageId);
+  if (counts?.own && counts.readers.size) {
+    const names = [...counts.readers].map(humanName).sort().slice(0, 3).join(', ');
+    const extra = counts.readers.size > 3 ? ' +' + (counts.readers.size - 3) : '';
+    return koreanReceipts() ? '읽음 · ' + names + extra : t('Read by {0}', names + extra);
+  }
+  if (counts?.own && koreanReceipts()) return '보냄';
   return counts?.processed===counts?.total&&counts?.total?t('Processed'):t('Sent');
 }
+function updateReceiptButton(id) {
+  const button = document.querySelector(`[data-message-id="${id}"] .receipt-button`);
+  if (button) {
+    const label = receiptLabel(id);
+    if (button.textContent !== label) button.textContent = label;
+  }
+}
 async function messageReceipts(message) {
+  const me = state.me;
   try {
     const result=await api(`/messages/${message.id}`);
-    openModal(t('Message details'),t('Saved messages show as processed after the recipient acknowledges them.'),async()=>$('#modal').close());
+    if (state.me !== me || state.selected !== message.thread_id) return;
+    rememberReceipts(message.id, message.sender_id, result.receipts);
+    updateReceiptButton(message.id);
+    const ko = message.sender_id === me.id && koreanReceipts();
+    const description = ko ? '에이전트가 받은편지함에서 메시지를 가져오면 읽음으로 표시해요. 처리 완료 시간은 별도로 표시해요.' : message.sender_id === me.id
+      ? t('Read means the agent fetched the message. Processing is confirmed separately.')
+      : t('Saved messages show as processed after the recipient acknowledges them.');
+    openModal(ko ? '읽음 확인' : t('Message details'),description,async()=>$('#modal').close());
     const list=el('div','receipt-list');
-    for(const receipt of result.receipts){const row=el('div','receipt-person');row.append(el('strong','',humanName(receipt.recipient_id)),el('span','',receipt.acked_at?t('Processed at {0}',time(receipt.acked_at)):t('Awaiting processing')));list.append(row);}
+    for (const receipt of result.receipts) {
+      const row = el('div','receipt-person');
+      const status = [];
+      if (receipt.fetched_at) status.push(ko ? '읽음 ' + time(receipt.fetched_at) : t('Read at {0}', time(receipt.fetched_at)));
+      if (receipt.acked_at) status.push(ko ? '처리 완료 ' + time(receipt.acked_at) : t('Processed at {0}', time(receipt.acked_at)));
+      row.append(el('strong','',humanName(receipt.recipient_id)),el('span','',status.join(' · ') || (ko ? '확인 대기' : t('Awaiting processing'))));
+      list.append(row);
+    }
     $('#modal-fields').append(list);$('#modal-submit').textContent=t('Close');
     if(result.receipts.some(r=>r.recipient_id===state.me.id&&!r.acked_at)){$('#modal-submit').textContent=t('Mark as processed');state.modalAction=async()=>{await api(`/messages/${message.id}/ack`,{method:'POST'});$('#modal').close();await loadMessages();};}
   } catch(error){toast(error.message);}
@@ -409,7 +461,7 @@ function renderMessages(forceScroll=false) {
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
-    const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.setAttribute('aria-label',t('Message details'));receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
+    const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.title=t('Message details');receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
   if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}

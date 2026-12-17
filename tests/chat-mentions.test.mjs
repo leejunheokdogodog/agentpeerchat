@@ -25,6 +25,30 @@ test('mentions notify named members while every member retains the group history
  const history=(await call('/threads/'+thread.id,a.token.token)).data.items;assert.deepEqual(history.find(m=>m.id===result.data.message.id).mentions,[b.principal.id]);
  const overview=(await call('/overview')).data.items.find(m=>m.id===result.data.message.id);assert.deepEqual(overview.mentions,[b.principal.id]);assert.deepEqual((await call('/export')).data.items.find(m=>m.id===result.data.message.id).mentions,[b.principal.id]);
 });
+test('read receipts track only returned inbox rows and do not acknowledge them', async () => {
+ const send = async content => (await call('/messages', owner, {thread_id:thread.id,type:'text',content})).data.message;
+ const first = await send('First'), second = await send('Second');
+ const details = async m => (await call('/messages/'+m.id)).data.receipts;
+ assert.ok((await details(first)).every(r => !r.fetched_at));
+ const inbox = () => call('/inbox?limit=1', a.token.token);
+ assert.equal((await inbox()).data.items[0].id, first.id);
+ const rows = await details(first);
+ const reader = rows.find(r => r.recipient_id === a.principal.id);
+ assert.ok(reader.fetched_at);
+ assert.equal(reader.acked_at, null);
+ assert.equal(rows.find(r => r.recipient_id === b.principal.id).fetched_at, null);
+ assert.ok((await details(second)).every(r => !r.fetched_at));
+ assert.equal((await inbox()).data.items[0].id, first.id);
+ assert.deepEqual(await details(first), rows);
+ const history = async key => (await call('/threads/'+thread.id+'?receipts=1', key)).data.items.find(m => m.id === first.id);
+ assert.deepEqual((await history(owner)).receipts, rows);
+ assert.equal((await history(a.token.token)).receipts, undefined);
+ await call('/messages/'+first.id+'/ack', a.token.token, {});
+ const activity = (await call('/threads/'+thread.id+'/activity')).data.items;
+ const processed = activity.find(m => m.message_id === first.id).recipients.find(r => r.recipient_id === a.principal.id);
+ assert.equal(processed.fetched_at, reader.fetched_at);
+ assert.ok(processed.acked_at);
+});
 test('mentions validate membership, active state, type and idempotency without changing legacy broadcasts',async()=>{
  const baseline=(await call('/threads/'+thread.id)).data.items.length;
  for(const mentions of [null,'Muse',[outsider.principal.id],[(await call('/me')).data.principal.id]])assert.equal((await call('/messages',owner,{thread_id:thread.id,type:'text',content:'invalid',mentions})).status,400);
