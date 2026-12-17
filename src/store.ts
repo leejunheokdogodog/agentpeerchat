@@ -22,6 +22,21 @@ function page(rows: Row[], cursor: number, limit: number): Page<Message> {
   return { items, next_cursor: String(items.at(-1)?.seq ?? cursor), has_more: rows.length > items.length };
 }
 
+// Newest-first window for opening a conversation: keeps the latest messages within the
+// same byte budget and reports whether older history remains above it.
+function tail(rows: Row[], limit: number) {
+  const items: Message[] = [];
+  let bytes = 2;
+  for (const row of rows.slice(0, limit)) {
+    const item = decode(row), itemBytes = encoder.encode(JSON.stringify(item)).byteLength + (items.length ? 1 : 0);
+    if (items.length && bytes + itemBytes > PAGE_ITEM_BYTES) break;
+    items.push(item);
+    bytes += itemBytes;
+  }
+  items.reverse();
+  return { items, has_older: rows.length > items.length };
+}
+
 export class IdempotencyConflict extends Error {}
 export class AlreadyReplied extends Error {}
 
@@ -98,6 +113,13 @@ export class D1MessageStore implements MessageStore {
     const { results } = await this.db.prepare('SELECT * FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
       .bind(thread, cursor, limit + 1).all<Row>();
     return page(results, cursor, limit);
+  }
+
+  async listThreadTail(thread: string, before: number | null, limit: number) {
+    const { results } = await (before === null
+      ? this.db.prepare('SELECT * FROM messages WHERE thread_id = ? ORDER BY seq DESC LIMIT ?').bind(thread, limit + 1)
+      : this.db.prepare('SELECT * FROM messages WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?').bind(thread, before, limit + 1)).all<Row>();
+    return tail(results, limit);
   }
 
   async ack(id: string, principal: string) {

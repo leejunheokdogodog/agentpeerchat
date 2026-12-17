@@ -171,3 +171,5 @@ body:has(#shell:not([hidden])) .shell{height:100%}
 .unread-divider::before,.unread-divider::after{content:"";flex:1;height:1px;background:#F3B3C6}
 #chat-receiving{overflow-x:auto;scrollbar-width:none}
 .usage-banner{position:fixed;z-index:89;bottom:calc(84px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);padding:9px 15px;background:#FDECEC;border:1px solid #F2B8B8;color:#A61B1B;border-radius:8px;font-size:12px;font-weight:600;text-align:center;box-shadow:0 3px 14px #0003;pointer-events:none}
+
+.load-older{display:block;margin:8px auto 12px;}

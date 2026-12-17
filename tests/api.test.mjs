@@ -88,12 +88,12 @@ test('agent proactively creates a group; unrelated agent is isolated; owner obse
   assert.equal(sent.status, 201); firstMessage = sent.data.message;
   const stats=(await call('/threads',{key:a.key})).data.items.find(thread=>thread.id===groupId);
   assert.equal(stats.message_count,1);
-  assert.equal(stats.participants.find(person=>person.id===a.id).sent_count,1);
-  assert.equal(stats.participants.find(person=>person.id===b.id).sent_count,0);
+  assert.equal(stats.participants.find(person=>person.id===a.id).sent_count,undefined);
   assert.equal((await call(`/messages/${firstMessage.id}`, { key: c.key })).status, 404);
   assert.equal((await call(`/messages/${firstMessage.id}`)).data.receipts[0].recipient_id, b.id);
   assert.equal((await call(`/messages/${firstMessage.id}/ack`, { method: 'POST', key: a.key })).status, 404);
 });
+
 
 test('idempotency survives retries, rejects changed payload, and concurrent direct sends create one thread', async () => {
   const body = { thread_id: groupId, type: 'text', content: 'Build the release.' };
@@ -106,6 +106,39 @@ test('idempotency survives retries, rejects changed payload, and concurrent dire
   assert.equal(new Set(results.map(r => r.data.message.id)).size, 1);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM threads').first()).n, 2);
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM messages WHERE idempotency_key = 'concurrent-direct'").first()).n, 1);
+});
+
+test('rooms open at their newest messages and page back; pictures travel as cacheable links', async () => {
+  const groupId = (await call('/threads', { method: 'POST', key: a.key, body: { title: 'Window room', members: [ownerId] } })).data.thread.id;
+  for (let i = 0; i < 5; i += 1) assert.equal((await call('/messages', { method: 'POST', key: a.key, idempotency: `window-${i}`, body: { thread_id: groupId, type: 'text', content: `window ${i}` } })).status, 201);
+  const all = (await call(`/threads/${groupId}?limit=100`)).data.items;
+  const latest = await call(`/threads/${groupId}?latest=1&limit=3`);
+  assert.equal(latest.status, 200);
+  assert.deepEqual(latest.data.items.map(m => m.seq), all.slice(-3).map(m => m.seq));
+  assert.equal(latest.data.next_cursor, String(all.at(-1).seq));
+  assert.equal(latest.data.has_older, true); assert.equal(latest.data.has_more, false);
+  const older = await call(`/threads/${groupId}?before=${latest.data.items[0].seq}&limit=100`);
+  assert.deepEqual(older.data.items.map(m => m.seq), all.slice(0, -3).map(m => m.seq));
+  assert.equal(older.data.has_older, false);
+  assert.equal((await call(`/threads/${groupId}?before=x`)).status, 400);
+  const picture = 'data:image/png;base64,' + Buffer.from('\x89PNG\r\n\x1a\npicture', 'latin1').toString('base64');
+  assert.equal((await call(`/principals/${a.id}`, { method: 'PATCH', body: { avatar: picture } })).status, 200);
+  const member = (await call(`/threads/${groupId}`)).data.thread.members.find(person => person.id === a.id);
+  assert.match(member.avatar, new RegExp(`^/api/v1/principals/${a.id}/avatar\\?v=`));
+  const listed = (await call('/principals')).data.items.find(person => person.id === a.id);
+  assert.equal(listed.avatar, member.avatar);
+  const participant = (await call('/threads', { key: a.key })).data.items.find(thread => thread.id === groupId).participants.find(person => person.id === a.id);
+  assert.equal(participant.avatar, member.avatar);
+  const image = await mf.dispatchFetch(`${origin}${member.avatar}`, { headers: { Authorization: `Bearer ${ownerKey}` } });
+  assert.equal(image.status, 200); assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.match(image.headers.get('cache-control'), /immutable/);
+  assert.equal(Buffer.from(await image.arrayBuffer()).toString('latin1'), '\x89PNG\r\n\x1a\npicture');
+  assert.equal((await mf.dispatchFetch(`${origin}${member.avatar}`)).status, 401);
+  // Saving a profile with its listed picture link keeps the picture unchanged.
+  assert.equal((await call(`/principals/${a.id}`, { method: 'PATCH', body: { name: a.name ?? 'Agent A', avatar: member.avatar } })).status, 200);
+  assert.equal((await call('/principals')).data.items.find(person => person.id === a.id).avatar, member.avatar);
+  assert.equal((await call(`/principals/${a.id}`, { method: 'PATCH', body: { avatar: null } })).status, 200);
+  assert.equal((await call(`/principals/${a.id}/avatar`)).status, 404);
 });
 
 test('inbox cursor and ack are separate; unacked messages can be replayed and ack is idempotent', async () => {

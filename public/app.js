@@ -31,7 +31,7 @@ const time = value => new Date(value).toLocaleTimeString(getLocale(), { hour: '2
 const date = value => new Date(value).toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' });
 const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage,newerAfter:id=>{const i=state.messages.findIndex(m=>m.id===id);return i<0?0:state.messages.slice(i+1).filter(m=>m.sender_id!==state.me?.id).length;}});
 $('#jump-latest').addEventListener('click',()=>{const list=$('#message-list');list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;});
-$('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;});
+$('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;if(list.scrollTop<80&&state.hasOlder)void loadOlder();},{passive:true});
 $('#show-archived').addEventListener('change',renderThreads);
 
 function toast(message) { $('#toast').textContent = message; $('#toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { $('#toast').hidden = true; }, 4500); }
@@ -248,7 +248,7 @@ const pushClient=createPushClient({api,experience:appExperience,language:()=>get
   if(!result.ok)toast(result.error?'알림 설정을 저장하지 못했어요. 연결을 확인하고 다시 시도해 주세요.':'서버가 아직 이 설정을 지원하지 않아 모든 메시지 알림이 계속 와요.');else if(result.pending)toast('알림을 켜면 이 설정이 적용돼요.');else toast(want==='decisions'?'이제 결정 요청만 알려요.':'모든 메시지를 알려요.');});}
 const notifications=createNotifications({enablePush:()=>pushClient.enable(),hasPush:()=>pushClient.enabled(),registration:()=>appExperience.ready(),bell:$('#notification-toggle'),soundButton:$('#sound-toggle'),onChange:()=>{if(state.me)renderThreads();},onOpen:id=>{showView('conversations');selectThread(id).catch(error=>toast(error.message));},isReading:id=>state.view==='conversations'&&state.selected===id&&!document.hidden&&document.hasFocus(),notifyError:toast});
 const browserEvents=createBrowserEvents({url:appBase+'/api/v1/browser/events',onChange:()=>chatSync.pushRefresh(),onState:connected=>{state.realtimeBrowser=connected;}});
-const decisions=createDecisions({api,button:$('#decision-inbox'),toast,onOpen:item=>{location.hash='#thread='+encodeURIComponent(item.thread_id);focusMessage(item.id);},onAnswered:()=>chatSync.refresh()});
+const decisions=createDecisions({api,button:$('#decision-inbox'),toast,onOpen:item=>{location.hash='#thread='+encodeURIComponent(item.thread_id);void revealMessage(item.id,item.thread_id);},onAnswered:()=>chatSync.refresh()});
 const receivingPage = createReceivingPage({ root: $('#receiving'), api, t, locale: getLocale,
   avatar: p => personAvatar(state.principals.find(person => person.id === p.id) ?? p),
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t('Session ended. Sign in again.')); },
@@ -307,17 +307,52 @@ async function selectThread(threadId) {
   try{localStorage.setItem('agentpeerchat.last-thread.'+state.me.id,threadId);}catch{}
   history.replaceState(null,'',location.pathname+location.search+'#thread='+encodeURIComponent(threadId));
   state.seenAtOpen = {threadId, count: notifications.seenCount(threadId) ?? (notifications.ready() ? 0 : undefined)}; state.unread = null;
-  state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
+  state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.hasOlder = false; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
   resetRoomUploads();
   $('#observe-actions').hidden = true; $('#message-text').disabled = true; $('#send-button').disabled = true;
   $('#compose-error').textContent = '';
   $('#chat-empty').hidden = true; $('#chat-active').hidden = false; $('#chat-title').textContent = t('Loading conversation…'); $('#chat-members').textContent = ''; renderThreads(); $('#message-list').replaceChildren(el('p', 'empty-list', t('Loading messages…'))); $('#message-list').setAttribute('aria-busy', 'true');
   try { await loadMessages(true); } catch (error) { if (state.selected === threadId) { $('#message-list').replaceChildren(el('p', 'empty-list error', t('Could not load this conversation. Select it again to retry.'))); toast(error.message); } } finally { if (state.selected === threadId) $('#message-list').setAttribute('aria-busy', 'false'); }
 }
+async function latestWindow(threadId) {
+  const last = await api(`/threads/${threadId}?receipts=1&latest=1&limit=100`);
+  if (last.has_older === undefined) return allPages(`/threads/${threadId}?receipts=1`, '0');
+  return { items: last.items, next_cursor: last.next_cursor, last };
+}
+async function loadOlder() {
+  const threadId = state.selected, first = state.messages[0];
+  if (!first || !state.hasOlder || state.loadingOlder) return;
+  state.loadingOlder = true;
+  try {
+    const result = await api(`/threads/${threadId}?receipts=1&before=${first.seq}&limit=100`);
+    if (state.selected !== threadId || state.messages[0] !== first) return;
+    for (const m of result.items) if (m.receipts) rememberReceipts(m.id, m.sender_id, m.receipts);
+    const list = $('#message-list'), fromBottom = list.scrollHeight - list.scrollTop;
+    state.messages.unshift(...result.items); state.hasOlder = result.has_older === true;
+    if (state.unread?.threadId === threadId && state.unread.count) {
+      const loaded = state.messages.length, count = state.unread.count;
+      state.unread = { ...state.unread, index: Math.max(0, loaded - count), older: Math.max(0, count - loaded) };
+    }
+    renderMessages(false); list.scrollTop = list.scrollHeight - fromBottom;
+  } catch (error) { toast(error.message); } finally { state.loadingOlder = false; }
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Rooms open at their newest page, so a linked message may still be older than what is loaded.
+async function revealMessage(id, threadId = state.selected) {
+  for (let i = 0; i < 80 && (state.selected !== threadId || !state.messages.length); i++) await pause(150);
+  for (let i = 0; i < 200 && state.selected === threadId && state.hasOlder && !state.messages.some(m => m.id === id); i++) {
+    if (state.loadingOlder) { await pause(100); continue; }
+    const before = state.messages.length; await loadOlder();
+    if (state.messages.length === before && !state.loadingOlder) break;
+  }
+  focusMessage(id);
+}
 async function loadMessages(forceScroll = false) {
   const threadId = state.selected, cursor = state.cursor, me = state.me;
-  const result = await allPages(`/threads/${threadId}?receipts=1`, cursor);
+  // Opening a room reads only its newest window; older history loads on request.
+  const opening = cursor === '0', result = opening ? await latestWindow(threadId) : await allPages(`/threads/${threadId}?receipts=1`, cursor);
   if (state.me !== me || state.selected !== threadId || state.cursor !== cursor) return;
+  if (opening) state.hasOlder = result.last.has_older === true;
   $('#chat-title').textContent = chatName(result.last.thread,state.me.id);
   $('#chat-members').textContent = conversationSubtitle(result.last.thread);
   $('#chat-avatar').replaceChildren(...conversationAvatar(result.last.thread).childNodes); $('#chat-avatar').className = conversationAvatar(result.last.thread).className;
@@ -388,7 +423,7 @@ async function loadActivity(threadId) {
     const card = el('div', 'activity-card');
     card.append(el('span', 'activity-time', time(item.created_at)), el('strong', '', humanName(item.sender_id)));
     const jump = el('button', 'text-button', t("查看消息"));
-    jump.addEventListener('click', () => { const message = $(`[data-message-id="${item.message_id}"]`); if (message) message.scrollIntoView({ behavior: 'smooth', block: 'center' }); });
+    jump.addEventListener('click', () => { void revealMessage(item.message_id); });
     card.append(jump); $('#activity-list').append(card);
   }
 }
@@ -503,7 +538,8 @@ function renderMessages(forceScroll=false) {
   const list=$('#message-list'),scroll=list.scrollTop,atBottom=list.scrollHeight-scroll-list.clientHeight<100;
   const previousCount=list.querySelectorAll('.message').length;list.replaceChildren();
   if(!state.messages.length){const empty=el('div','conversation-start');empty.append(conversationAvatar(state.currentThread),el('h2','',chatName(state.currentThread,state.me.id)),el('p','',t('A fresh conversation. Send the first message.')));list.append(empty);}
-  const pinned=latestConclusion(state.messages);if(pinned)list.append(conclusionBoard(pinned,humanName(pinned.sender_id),focusMessage));
+  if(state.hasOlder){const more=el('button','secondary load-older','이전 메시지 더 보기');more.type='button';more.addEventListener('click',()=>void loadOlder());list.append(more);}
+  const pinned=latestConclusion(state.messages);if(pinned)list.append(conclusionBoard(pinned,humanName(pinned.sender_id),revealMessage));
   let previousDay,previous;
   const byId=new Map(state.messages.map(message=>[message.id,message]));
   // Divider before the first unread message from someone else, counting only others' messages.
@@ -528,7 +564,7 @@ function renderMessages(forceScroll=false) {
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
     if(message.sender_id!==state.me?.id){const fold=foldBubble(bubble,message);if(fold)body.append(fold);}
-    {const bundle=answerBundle(answersFor(state.messages,message.id),humanName,focusMessage);if(bundle)body.append(bundle);}
+    {const bundle=answerBundle(answersFor(state.messages,message.id),humanName,revealMessage);if(bundle)body.append(bundle);}
     if(state.me?.kind==='owner'&&isDecision(message,state.me.id))body.append(decisions.bar(message,decisionAnswer(state.messages,message.id,state.me.id)));
     const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
