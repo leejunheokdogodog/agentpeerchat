@@ -163,3 +163,5 @@ body:has(#shell:not([hidden])) .shell{height:100%}
 .answer-bundle-head{font-size:11px;font-weight:700;color:#3B6FB6;padding:0 4px 2px}
 .answer-row{display:flex;gap:6px;align-items:baseline;min-width:0;padding:4px;border:0;border-radius:8px;background:none;font:inherit;font-size:12px;color:#262626;text-align:left;cursor:pointer}
 .answer-row:hover{background:#EAF2FD}.answer-row strong{flex:0 0 auto;font-weight:650}.answer-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#555}
+.agent-presence.stalled .presence-dot,.presence-dot.stalled{background:#ED4956}.agent-presence.stalled{color:#ED4956;font-weight:600}
+.reply-stale{background:#FFF4E5}.reply-stale #reply-name{color:#B45309}

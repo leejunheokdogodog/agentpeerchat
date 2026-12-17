@@ -62,9 +62,11 @@ export async function agentPresence(env: Env) {
   const since=new Date(Date.now()-WORKING_WINDOW_MS).toISOString();
   const {results}=await env.DB.prepare(`SELECT p.id, p.active, a.last_checked_at,
     (SELECT MIN(d.fetched_at) FROM deliveries d WHERE d.recipient_id=p.id AND d.acked_at IS NULL
-      AND d.fetched_at IS NOT NULL AND d.fetched_at > ?) AS working_since
+      AND d.fetched_at IS NOT NULL AND d.fetched_at > ?) AS working_since,
+    (SELECT MIN(m.created_at) FROM deliveries d JOIN messages m ON m.seq=d.message_seq WHERE d.recipient_id=p.id
+      AND d.acked_at IS NULL AND d.fetched_at IS NULL) AS waiting_since
     FROM principals p LEFT JOIN agent_receiving_activity a ON a.principal_id=p.id
-    WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).bind(since).all<{id:string;active:number;last_checked_at:string|null;working_since:string|null}>();
+    WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).bind(since).all<{id:string;active:number;last_checked_at:string|null;working_since:string|null;waiting_since:string|null}>();
   const items=results.map(p=>({...p,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')}));
   await observeNotifications(env,items);
   return {items,observed_at:new Date().toISOString()};

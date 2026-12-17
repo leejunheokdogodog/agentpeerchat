@@ -29,7 +29,7 @@ $('#chat-back').addEventListener('click', () => { $('#conversations').classList.
 const humanName = id => state.principals.find(p => p.id === id)?.name ?? id;
 const time = value => new Date(value).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' });
 const date = value => new Date(value).toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' });
-const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage});
+const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage,newerAfter:id=>{const i=state.messages.findIndex(m=>m.id===id);return i<0?0:state.messages.slice(i+1).filter(m=>m.sender_id!==state.me?.id).length;}});
 $('#jump-latest').addEventListener('click',()=>{const list=$('#message-list');list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;});
 $('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;});
 $('#show-archived').addEventListener('change',renderThreads);
@@ -215,7 +215,7 @@ function scheduleWorkTierFlip(){
 }
 function presenceFor(person){return agentPresence(person,state.presence.get(person.id),state.presenceAt);}
 function statusText(status){
-  if(koreanReceipts()){if(status.state==='working')return '작업중';if(status.state==='reviewing')return '확인중';}
+  if(koreanReceipts()){if(status.state==='working')return '작업중';if(status.state==='reviewing')return '확인중';if(status.state==='stalled')return '멈춤';}
   return t(status.label);
 }
 function presenceLabel(person){const status=presenceFor(person),record=state.presence.get(person.id);return `${person.name}: ${statusText(status)}`+(record?.last_checked_at?` · ${t('Last inbox check')}: ${new Date(record.last_checked_at).toLocaleString(getLocale())}`:'');}

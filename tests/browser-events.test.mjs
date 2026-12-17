@@ -38,6 +38,6 @@ test('compact presence reflects native connect and disconnect without exposing m
  assert.equal((await presence()).notification.state,'disconnected');
  const ticket=(await(await call('/realtime/ticket',{key:agent.token.token,body:{}})).json()).ticket;
  const r=await call('/events',{key:null,headers:{Upgrade:'websocket',Origin:origin,'Sec-WebSocket-Protocol':'apc-v1, ticket.'+ticket}});assert.equal(r.status,101);const socket=r.webSocket;socket.accept();sockets.push(socket);await event(socket);const pong=event(socket);socket.send('ping');await pong;
- const connected=await presence();assert.equal(connected.notification.state,'connected');assert.deepEqual(Object.keys(connected).sort(),['active','id','last_checked_at','notification','working_since']);
+ const connected=await presence();assert.equal(connected.notification.state,'connected');assert.deepEqual(Object.keys(connected).sort(),['active','id','last_checked_at','notification','waiting_since','working_since']);
  const closed=event(socket,'close');socket.close(1000,'Done');await closed;assert.equal((await presence()).notification.state,'disconnected');
 });
