@@ -5,6 +5,7 @@ import {build} from 'esbuild';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {mentionQuery,resolveMentions} from '../public/chat-composer.js';
 import {archivedConversation} from '../public/conversation-view.js';
+import {workTier, WORKING_WINDOW_MS} from '../public/work-status.js';
 
 const origin='https://mention.test';let mf,db,owner,a,b,outsider,thread;
 async function call(path,key=owner,body,extra={}){const response=await mf.dispatchFetch(origin+'/api/v1'+path,{method:body?'POST':'GET',...extra,headers:{...(key?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID(),...extra.headers},body:body?JSON.stringify(body):undefined});return {status:response.status,data:await response.json()};}
@@ -63,6 +64,29 @@ test('presence marks an Agent working while a fetched message is unacknowledged'
  assert.ok(!presence.includes('Busy?'));
  for (const m of pending) await call('/messages/'+m.id+'/ack', a.token.token, {});
  assert.equal(await working(), null);
+});
+test('presence uses the same 60 second and 30 minute windows as the workspace', async () => {
+ const since = async () => (await call('/agents/presence')).data.items.find(p => p.id === a.principal.id).working_since;
+ const pending = async () => (await call('/inbox?limit=100', a.token.token)).data.items.filter(m => !m.acked_at);
+ for (const m of await pending()) await call('/messages/'+m.id+'/ack', a.token.token, {});
+ assert.equal(await since(), null);
+ await call('/messages', owner, {thread_id:thread.id, type:'text', content:'Hold this'});
+ const rows = await pending();
+ assert.ok(rows.length);
+ const setAge = ms => db.prepare('UPDATE deliveries SET fetched_at = ? WHERE recipient_id = ? AND acked_at IS NULL').bind(new Date(Date.now() - ms).toISOString(), a.principal.id).run();
+ await setAge(30_000);
+ assert.equal(workTier(await since()), 'reviewing');
+ await setAge(2 * 60_000);
+ assert.equal(workTier(await since()), 'working');
+ await setAge(31 * 60_000);
+ assert.equal(await since(), null);
+ assert.equal(workTier(new Date(Date.now() - 31 * 60_000).toISOString()), null);
+ await setAge(WORKING_WINDOW_MS);
+ assert.equal(await since(), null);
+ await setAge(WORKING_WINDOW_MS - 5000);
+ assert.equal(workTier(await since()), 'working');
+ for (const m of await pending()) await call('/messages/'+m.id+'/ack', a.token.token, {});
+ assert.equal(await since(), null);
 });
 test('mentions validate membership, active state, type and idempotency without changing legacy broadcasts',async()=>{
  const baseline=(await call('/threads/'+thread.id)).data.items.length;

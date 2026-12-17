@@ -1,8 +1,12 @@
-// Transport presence. "working" only means a fetched message is not yet acknowledged.
+// Transport presence. A fetched-but-unacked message is a short green check, then blue work.
+import {workTier} from './work-status.js';
 export function agentPresence(person,record,observedAt,{now=Date.now(),online=globalThis.navigator?.onLine!==false}={}){
  if(person.active===0||person.active===false||record?.active===0)return {state:'disabled',label:'Archived'};
+ // Snapshot freshness is separate from MESSAGE_CHECK_MS. A poll older than a minute is unknown.
  if(!online||!record||!observedAt||now-observedAt>60000)return {state:'unknown',label:'Unknown status'};
- if(record.working_since)return {state:'working',label:'Working'};
+ const tier=workTier(record.working_since,now);
+ if(tier==='reviewing')return {state:'reviewing',label:'Checking'};
+ if(tier==='working')return {state:'working',label:'Working'};
  const status=record.notification?.state;
  if(status==='connected')return {state:'online',label:'Online'};
  if(status==='connecting')return {state:'connecting',label:'Connecting'};

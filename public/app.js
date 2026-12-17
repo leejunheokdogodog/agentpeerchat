@@ -1,5 +1,7 @@
 import {createAppExperience,createPushClient} from './pwa.js';
 import {agentPresence} from './agent-presence.js';
+import {nextWorkTierChange} from './work-status.js';
+import {readAvatarModel, fillReadAvatars, avatarColor} from './read-receipts.js';
 import {t, initLanguage, getLocale} from './i18n.js';
 import {createNotifications,createBrowserEvents} from './chat-notifications.js';
 import {createComposer} from './chat-composer.js';
@@ -16,8 +18,7 @@ const $ = selector => document.querySelector(selector);
 const appBase = document.querySelector('meta[name="agentpeerchat-base"]')?.content ?? document.querySelector('meta[name="agentgram-base"]')?.content ?? '';
 const state = { me: null, principals: [], threads: [], selected: null, messages: [], members: [], cursor: '0', view: 'conversations', authMode: 'login', modalAction: null, secretOpen: false, inspector: false, chatFilter: 'all', currentThread: null, inviteCode: null, pendingThread: null, pendingWakeAgent: null, wakeNavigation: 0, receiptCounts: new Map(), receivingCheckedAt: 0, presence: new Map(), presenceAt: 0, presenceAttempt: 0 };
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
-const avatarColors = ['#a45767', '#547767', '#526c9c', '#7861a0', '#916c43', '#477e85'];
-function colorAvatar(node, name) { node.style.background = avatarColors[Array.from(name).reduce((n, c) => n + c.codePointAt(0), 0) % avatarColors.length]; }
+function colorAvatar(node, name) { node.style.background = avatarColor(name); }
 function toggleMenu(open) { const wasOpen = !$('#main-menu').hidden; $('#main-menu').hidden = !open; $('#menu-backdrop').hidden = !open; $('#menu-toggle').setAttribute('aria-expanded', String(open)); if (open) $('#main-menu [data-view]').focus(); else if (wasOpen) $('#menu-toggle').focus(); }
 $('#menu-toggle').addEventListener('click', () => toggleMenu($('#main-menu').hidden));
 $('#menu-backdrop').addEventListener('click', () => toggleMenu(false));
@@ -193,11 +194,28 @@ async function refreshData(isCurrent) {
 async function refreshPresence(isCurrent){
   if(Date.now()-state.presenceAttempt<15000)return;
   state.presenceAttempt=Date.now();
-  try{const result=await api('/agents/presence');if(!isCurrent())return;state.presence=new Map(result.items.map(p=>[p.id,p]));state.presenceAt=Date.now();}
-  catch{if(isCurrent())state.presenceAt=0;}
+  try{const result=await api('/agents/presence');if(!isCurrent())return;state.presence=new Map(result.items.map(p=>[p.id,p]));state.presenceAt=Date.now();scheduleWorkTierFlip();}
+  catch{if(isCurrent()){state.presenceAt=0;clearTimeout(workTierTimer);}}
+}
+let workTierTimer;
+function scheduleWorkTierFlip(){
+  clearTimeout(workTierTimer);
+  const now=Date.now();
+  let next=null;
+  for(const record of state.presence.values()){const at=nextWorkTierChange(record?.working_since,now);if(at!=null&&(next==null||at<next))next=at;}
+  if(next==null)return;
+  workTierTimer=setTimeout(()=>{
+    if(!state.me)return;
+    renderThreads();renderPrincipals();renderMembers();renderChatPresence();
+    if(state.currentThread&&state.messages.length)renderMessages(false);
+    scheduleWorkTierFlip();
+  },Math.max(0,next-Date.now())+30);
 }
 function presenceFor(person){return agentPresence(person,state.presence.get(person.id),state.presenceAt);}
-function statusText(status){return status.state==='working'&&koreanReceipts()?'작업중':t(status.label);}
+function statusText(status){
+  if(koreanReceipts()){if(status.state==='working')return '작업중';if(status.state==='reviewing')return '확인중';}
+  return t(status.label);
+}
 function presenceLabel(person){const status=presenceFor(person),record=state.presence.get(person.id);return `${person.name}: ${statusText(status)}`+(record?.last_checked_at?` · ${t('Last inbox check')}: ${new Date(record.last_checked_at).toLocaleString(getLocale())}`:'');}
 function presenceBadge(person,withName=false){const status=presenceFor(person),badge=el('span',`agent-presence ${status.state}`);badge.append(el('span','presence-dot'),document.createTextNode((withName?person.name+' · ':'')+statusText(status)));badge.title=presenceLabel(person);return badge;}
 function renderChatPresence(){
@@ -239,9 +257,9 @@ window.addEventListener('online', receivingPage.availabilityChanged);
 window.addEventListener('offline', receivingPage.availabilityChanged);
 window.addEventListener('online', chatSync.availabilityChanged);
 window.addEventListener('pagehide',()=>{composer.save();receivingPage.clearSecrets();});
-window.addEventListener('offline',()=>{state.presenceAt=0;if(state.me){renderThreads();renderPrincipals();renderMembers();renderChatPresence();}composer.update();chatSync.availabilityChanged();});
+window.addEventListener('offline',()=>{state.presenceAt=0;clearTimeout(workTierTimer);if(state.me){renderThreads();renderPrincipals();renderMembers();renderChatPresence();}composer.update();chatSync.availabilityChanged();});
 $('#logout').addEventListener('click', async () => {
-  try { await pushClient.stop();await api('/session', { method: 'DELETE' });composer.reset({forget:true});notifications.stop();browserEvents.stop();state.me = null; state.selected = null; state.messages = []; $('#chat-empty').hidden = false; $('#chat-active').hidden = true; authMode('login'); } catch (error) { toast(error.message); }
+  try { await pushClient.stop();await api('/session', { method: 'DELETE' });composer.reset({forget:true});notifications.stop();browserEvents.stop();clearTimeout(workTierTimer);state.me = null; state.selected = null; state.messages = []; $('#chat-empty').hidden = false; $('#chat-active').hidden = true; authMode('login'); } catch (error) { toast(error.message); }
 });
 function showView(view) {
   if (view === 'receiving' && state.me?.kind !== 'owner') return;
@@ -391,27 +409,56 @@ function rememberReceipts(id, sender, rows) {
   const agents = rows.filter(r => state.principals.some(p => p.id === r.recipient_id && p.kind === 'agent'));
   const recipients = own || !agents.length ? rows : agents;
   // A slower, overlapping activity request must not erase a newer receipt.
-  const readers = new Set(state.receiptCounts.get(id)?.readers);
-  if (own) for (const r of recipients) if (r.fetched_at || r.acked_at) readers.add(r.recipient_id);
-  state.receiptCounts.set(id, {own, readers, total: recipients.length, processed: recipients.filter(r => r.acked_at).length});
+  const readerDetails = new Map(state.receiptCounts.get(id)?.readerDetails);
+  if (own) for (const r of recipients) if (r.fetched_at || r.acked_at) {
+    const prior = readerDetails.get(r.recipient_id);
+    readerDetails.set(r.recipient_id, {readAt: r.fetched_at || prior?.readAt || r.acked_at, ackedAt: r.acked_at || prior?.ackedAt || null});
+  }
+  state.receiptCounts.set(id, {own, readers: new Set(readerDetails.keys()), readerDetails, total: recipients.length, processed: recipients.filter(r => r.acked_at).length});
 }
 const koreanReceipts = () => getLocale() === 'en-US' && navigator.language.startsWith('ko');
 function receiptLabel(messageId) {
   const counts=state.receiptCounts.get(messageId);
-  if (counts?.own && counts.readers.size) {
-    const names = [...counts.readers].map(humanName).sort().slice(0, 3).join(', ');
-    const extra = counts.readers.size > 3 ? ' +' + (counts.readers.size - 3) : '';
-    return koreanReceipts() ? '읽음 · ' + names + extra : t('Read by {0}', names + extra);
-  }
+  if (counts?.own && counts.readers.size) return '';
   if (counts?.own && koreanReceipts()) return '보냄';
   return counts?.processed===counts?.total&&counts?.total?t('Processed'):t('Sent');
 }
+function receiptFaces(messageId) {
+  const counts = state.receiptCounts.get(messageId);
+  if (!counts?.own || !counts.readerDetails?.size) return null;
+  const model = readAvatarModel(counts.readerDetails, {
+    nameOf: humanName,
+    iconOf: id => {
+      const person = state.principals.find(p => p.id === id) || {id, name: humanName(id)};
+      const icon = avatarIcon(person);
+      return icon ? (icon.startsWith('/') ? appBase + icon : icon) : null;
+    },
+    whenOf: at => koreanReceipts() ? `읽음 ${time(at)}` : t('Read at {0}', time(at))
+  });
+  return model.shown.length ? model : null;
+}
+function paintReceipt(button, messageId) {
+  const model = receiptFaces(messageId);
+  const signature = model ? `${model.tooltip}|${model.extra}` : `text:${receiptLabel(messageId)}`;
+  if (button.dataset.receipt === signature) return;
+  button.dataset.receipt = signature;
+  if (!model) {
+    button.classList.remove('read-avatars');
+    const label = receiptLabel(messageId);
+    button.replaceChildren(document.createTextNode(label));
+    button.title = t('Message details');
+    button.setAttribute('aria-label', label);
+    return;
+  }
+  button.classList.add('read-avatars');
+  button.replaceChildren();
+  fillReadAvatars(button, model);
+  button.title = model.tooltip;
+  button.setAttribute('aria-label', koreanReceipts() ? `읽음 · ${model.summaryNames}` : t('Read by {0}', model.summaryNames));
+}
 function updateReceiptButton(id) {
   const button = document.querySelector(`[data-message-id="${id}"] .receipt-button`);
-  if (button) {
-    const label = receiptLabel(id);
-    if (button.textContent !== label) button.textContent = label;
-  }
+  if (button) paintReceipt(button, id);
 }
 async function messageReceipts(message) {
   const me = state.me;
@@ -462,7 +509,7 @@ function renderMessages(forceScroll=false) {
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
-    const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.title=t('Message details');receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
+    const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
   if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
@@ -822,7 +869,7 @@ function personAvatar(person) {
   colorAvatar(avatar, person.name); avatar.title = person.name;
   const icon = avatarIcon(person);
   if (icon) { const image = el('img'); image.src = icon.startsWith('/') ? appBase + icon : icon; image.alt = ''; avatar.replaceChildren(image); }
-  if(person.kind==='agent'){const status=presenceFor(person),dot=el('span',`avatar-presence presence-dot ${status.state}`);avatar.classList.toggle('working',status.state==='working');dot.dataset.agentPresence=person.id;dot.setAttribute('aria-label',statusText(status));dot.title=presenceLabel(person);avatar.append(dot);}
+  if(person.kind==='agent'){const status=presenceFor(person),dot=el('span',`avatar-presence presence-dot ${status.state}`);avatar.classList.toggle('working',status.state==='working');avatar.classList.toggle('reviewing',status.state==='reviewing');dot.dataset.agentPresence=person.id;dot.setAttribute('aria-label',statusText(status));dot.title=presenceLabel(person);avatar.append(dot);}
   return avatar;
 }
 function messagePreview(last) {
