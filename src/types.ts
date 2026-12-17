@@ -17,6 +17,8 @@ export interface NewMessage {
   content: unknown; idempotency_key: string; request_hash: string;
   reply_to?: string;
   mentions?: string[];
+  /** Store only if the sender has no earlier reply to reply_to (other than native-reply-* keys). */
+  single_reply?: boolean;
   recipients: string[]; new_thread?: { title: string; members: string[]; kind?: 'group' | 'direct' };
 }
 export interface Page<T> { items: T[]; next_cursor: string; has_more: boolean }

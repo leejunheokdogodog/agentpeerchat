@@ -551,6 +551,15 @@ test('an agent replies to a message once; the native receiver reply and people a
   assert.equal((await call('/messages', { method: 'POST', key, idempotency: 'reply-once-3', body: { thread_id: room.id, type: 'text', content: 'A follow-up without reply_to' } })).status, 201);
   assert.equal((await reply('Owner note 1', 'reply-once-owner-1', ownerKey)).status, 201);
   assert.equal((await reply('Owner note 2', 'reply-once-owner-2', ownerKey)).status, 201);
+  // Two different replies racing past the duplicate check are still stored at most once.
+  const ask2 = (await call('/messages', { method: 'POST', idempotency: 'reply-once-ask-2', body: { thread_id: room.id, type: 'text', content: 'Another check.' } })).data.message;
+  const race = (content, idempotency) => call('/messages', { method: 'POST', key, idempotency, body: { thread_id: room.id, type: 'text', content, reply_to: ask2.id } });
+  const raced = await Promise.all([race('Answer A', 'reply-race-a'), race('Answer B', 'reply-race-b'), race('Answer C', 'reply-race-c')]);
+  assert.deepEqual(raced.map(r => r.status).sort(), [201, 409, 409]);
+  assert.ok(raced.filter(r => r.status === 409).every(r => r.data.error.code === 'already_replied'));
+  assert.equal((await race('Receiver answer', 'native-reply-' + ask2.id)).status, 201, 'the native receiver can still reply and ACK');
+  const stored = (await call(`/threads/${room.id}`, { key })).data.items.filter(m => m.reply_to === ask2.id);
+  assert.equal(stored.length, 2);
 });
 
 test('decision matching ignores surrounding whitespace and honours answers stored under older keys', async () => {
