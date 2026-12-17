@@ -1,6 +1,10 @@
 /* Static app shell only. Never cache APIs, messages, credentials or invitation URLs. Shell id is in pwa-assets.js. */
 importScripts('/pwa-assets.js');
-self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(PWA_CACHE);await cache.addAll(PWA_ASSETS);await self.skipWaiting();})()));
+// A new release waits while the app is on screen so the page can offer a
+// one-tap "new version" banner instead of reloading under the user's fingers.
+// With no visible window (app closed or in the background) it applies at once.
+self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(PWA_CACHE);await cache.addAll(PWA_ASSETS);const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});if(!windows.some(client=>client.visibilityState==='visible'))await self.skipWaiting();})()));
+self.addEventListener('message',event=>{if(event.data?.type==='skip-waiting')void self.skipWaiting();});
 self.addEventListener('activate',event=>event.waitUntil((async()=>{await Promise.all((await caches.keys()).filter(k=>k.startsWith('agentpeerchat-shell-')&&k!==PWA_CACHE).map(k=>caches.delete(k)));await self.clients.claim();})()));
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url);if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/')||url.search)return;
