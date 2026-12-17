@@ -40,3 +40,6 @@ export function answerBundle(replies,nameOf,onJump){
   for(const reply of replies){const row=node('button','answer-row');row.type='button';row.append(node('strong','',nameOf(reply.sender_id)),node('span','',firstLine(reply)));row.addEventListener('click',()=>onJump(reply.id));bundle.append(row);}
   return bundle;
 }
+// Where the unread run starts in the loaded page. When more is unread than was loaded,
+// start at the top and remember how many unread messages sit above it.
+export const unreadStart=(seen,total,loaded)=>{if(seen===undefined||!(total>seen)||!(loaded>0))return null;const count=total-seen;return {count,index:Math.max(0,loaded-count),older:Math.max(0,count-loaded)};};
