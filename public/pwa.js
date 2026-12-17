@@ -28,14 +28,14 @@ export function createAppExperience({installButton,settingsButton,banner,showHel
  restoreSpot();
  viewport();translate();return {ready:()=>registration||Promise.resolve(null),translate};
 }
-export function createPushClient({api,experience,language=()=> 'en',storage=globalThis.localStorage}){
+export function createPushClient({api,experience,language=()=> 'en',storage=globalThis.localStorage,onMode=()=>{}}){
  let active=false,registered=false,applied=null;const MODE_KEY='agentpeerchat.pushMode';
  const mode=()=>{try{return storage?.getItem(MODE_KEY)==='decisions'?'decisions':'all';}catch{return 'all';}};
  async function subscribe(){const registration=await experience.ready();if(!registration?.pushManager)return false;await navigator.serviceWorker.ready;
   const {public_key}=await api('/push/key');const key=Uint8Array.from(atob(public_key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
   let subscription=await registration.pushManager.getSubscription();if(subscription&&subscription.options.applicationServerKey&&Array.from(new Uint8Array(subscription.options.applicationServerKey)).join()!==Array.from(key).join()){await subscription.unsubscribe();subscription=null;}
   subscription??=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-  const result=await api('/push/subscriptions',{method:'POST',data:{...subscription.toJSON(),language:language(),mode:mode()}});registered=true;applied=result?.mode==='decisions'?'decisions':'all';return true;
+  const result=await api('/push/subscriptions',{method:'POST',data:{...subscription.toJSON(),language:language(),mode:mode()}});registered=true;applied=result?.mode==='decisions'?'decisions':'all';try{onMode(applied,mode());}catch{}return true;
  }
  return {async enable(){active=true;if(!('Notification'in globalThis)||!('PushManager'in globalThis))return false;return subscribe();},async restore(){active=true;if(globalThis.Notification?.permission==='granted')try{return await subscribe();}catch{}return false;},enabled:()=>active&&registered,mode,
  // Plan default: the owner's phone rings only for decision requests until they choose otherwise.
