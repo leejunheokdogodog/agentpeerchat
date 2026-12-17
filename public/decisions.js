@@ -4,7 +4,8 @@
 // is an ordinary reply that mentions the requester, so agents receive it
 // through their normal mailbox.
 // Same whitespace rule as the server (src/push.ts): space, tab, CR, LF.
-export const DECISION_MARK=/^[ \t\n\r]*\[(결정 요청|결정요청|결정|Decision)\][ \t\n\r]*/;
+export const DECISION_MARK=/^[ \t\n\r]*\[(결정 요청|결정요청|결정|Decision)\][ \t\n\r]*/i;
+// i: [decision] / [DECISION] count too, matching the server (SQLite LIKE ignores ASCII case).
 export const ANSWERS={ok:'✅ OK',hold:'⏸ 보류'};
 export const isDecision=(message,meId)=>message?.type==='text'&&typeof message.content==='string'&&message.sender_id!==meId&&DECISION_MARK.test(message.content);
 // Only an explicit OK / 보류 reply closes a request; a follow-up question does not.

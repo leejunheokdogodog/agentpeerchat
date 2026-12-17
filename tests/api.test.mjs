@@ -585,6 +585,23 @@ test('decision matching ignores surrounding whitespace and honours answers store
   assert.equal((await answer(legacy.id, '⏸ 보류')).status, 409);
   const again = await answer(legacy.id, '✅ OK'); assert.equal(again.status, 200); assert.equal(again.data.message.id, first.data.message.id);
   assert.equal(await answers(legacy.id), 1);
+  // 4. The same decision replays whatever its padding; a padded answer is stored trimmed.
+  const repeat = await ask('[결정] 같은 결정 반복', 'ws-ask-4');
+  const stored = await answer(repeat.id, ' ✅ OK '); assert.equal(stored.status, 201); assert.equal(stored.data.message.content, '✅ OK');
+  for (const content of ['✅ OK', ' ✅ OK ', '✅ OK\n']) {
+    const replay = await answer(repeat.id, content); assert.equal(replay.status, 200, JSON.stringify(content)); assert.equal(replay.data.message.id, stored.data.message.id);
+  }
+  // An answer saved with padding by an older server also replays instead of conflicting.
+  const old = await ask('[결정] 예전 패딩 저장', 'ws-ask-5');
+  const oldAnswer = await answer(old.id, '⏸ 보류');
+  await db.prepare('UPDATE messages SET content = ?, idempotency_key = ? WHERE id = ?').bind(JSON.stringify(' ⏸ 보류 '), 'decision-hold-' + old.id, oldAnswer.data.message.id).run();
+  const oldReplay = await answer(old.id, '⏸ 보류'); assert.equal(oldReplay.status, 200); assert.equal(oldReplay.data.message.id, oldAnswer.data.message.id);
+  assert.equal((await answer(old.id, '✅ OK')).status, 409); assert.equal(await answers(old.id), 1);
+  // 5. The English mark ignores case on the server, as in the app.
+  const lower = await ask('[decision] lower case', 'ws-ask-6');
+  assert.equal(await pending(lower.id), true);
+  assert.equal((await answer(lower.id, '✅ OK')).status, 201); assert.equal(await pending(lower.id), false);
+  assert.equal((await answer(lower.id, '⏸ 보류')).status, 409);
 });
 
 test('principal cap is enforced atomically, so the directory never silently truncates new identities', async () => {

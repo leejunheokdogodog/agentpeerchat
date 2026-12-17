@@ -436,20 +436,28 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const mentions = b.mentions === undefined ? [] : Array.isArray(b.mentions) && !b.mentions.length ? [] : [...new Set(ids(b.mentions, 'mentions'))].sort();
     if (mentions.length && typeof destination !== 'string') fail(400, 'invalid_mentions', 'Mentions require an existing conversation.');
     if (replyTo && typeof destination !== 'string') fail(400, 'invalid_destination', 'Replies require thread_id.');
-    // Keep legacy hashes unchanged when no reply relationship was supplied.
-    const requestHash = await hash(JSON.stringify({ destination, type, content, ...(replyTo ? { reply_to: replyTo } : {}), ...(mentions.length ? { mentions } : {}) }));
     // The owner's OK/보류 on a decision request is stored at most once per request, whatever key
     // the client sent: all such answers share one idempotency key, so two devices answering
     // at once hit the (sender_id, idempotency_key) UNIQUE constraint and the second gets 409.
     // An answer recorded earlier under another key (older clients used decision-ok-<id> and
     // decision-hold-<id>) is reused, so a later opposite answer conflicts instead of adding one.
+    let sameDecision: string | undefined;
     if (p.kind === 'owner' && type === 'text' && replyTo && isDecisionAnswer(content)) {
       const target = await env.DB.prepare(`SELECT 1 AS ok FROM messages WHERE id = ? AND type = 'text' AND ${decisionRequestSql('content')}`).bind(replyTo).first();
       if (target) {
-        const earlier = await env.DB.prepare(`SELECT idempotency_key FROM messages WHERE reply_to = ? AND sender_id = ? AND type = 'text' AND ${decisionAnswerSql('content')} ORDER BY seq LIMIT 1`).bind(replyTo, p.id).first<{ idempotency_key: string }>();
+        // Answers are stored without surrounding whitespace, and the same decision sent again
+        // (padded or not) replays the stored one; only the opposite decision conflicts.
+        content = (content as string).trim();
+        const earlier = await env.DB.prepare(`SELECT idempotency_key, request_hash, trim(json_extract(content,'$'),${"' '||char(9,10,13)"}) AS answer FROM messages WHERE reply_to = ? AND sender_id = ? AND type = 'text' AND ${decisionAnswerSql('content')} ORDER BY seq LIMIT 1`).bind(replyTo, p.id).first<{ idempotency_key: string; request_hash: string; answer: string }>();
         key = earlier?.idempotency_key ?? `decision:${replyTo}`;
+        sameDecision = earlier && earlier.answer === content ? earlier.request_hash : undefined;
       }
     }
+    // Keep legacy hashes unchanged when no reply relationship was supplied.
+    let requestHash = await hash(JSON.stringify({ destination, type, content, ...(replyTo ? { reply_to: replyTo } : {}), ...(mentions.length ? { mentions } : {}) }));
+    // Hand the stored decision's hash to the replay check below, so an earlier answer saved
+    // with padding (or by an older client) replays instead of conflicting.
+    if (sameDecision) requestHash = sameDecision;
     // Compare before resolving participants so retries remain valid after an agent is disabled.
     const existing = await env.DB.prepare('SELECT id, request_hash FROM messages WHERE sender_id = ? AND idempotency_key = ?')
       .bind(p.id, key).first<{ id: string; request_hash: string }>();
