@@ -709,3 +709,12 @@ test('hosts without Durable Objects report webhook setup unsupported and never a
     assert.ok(!JSON.stringify(result.data).includes('private-fixture'));
   }
 });
+
+test('server usage is owner-only and reports the plan limits with an 80% warning list', async () => {
+  const usage = await call('/usage');
+  assert.equal(usage.status, 200);
+  assert.equal(usage.data.plan, 'paid');
+  assert.deepEqual(usage.data.items.map(item => item.key), ['requests', 'storage']);
+  assert.ok(Array.isArray(usage.data.warnings));
+  assert.equal((await call('/usage', { key: b.key })).status, 403);
+});
