@@ -1,5 +1,6 @@
 import type { Env } from './types';
 import { webhookAvailability, type WakeWebhookStatus } from './wake-webhook';
+import { WORKING_WINDOW_MS } from '../public/work-status.js';
 
 // Observability must never prevent an Agent from receiving durable messages.
 // Coalesce writes across isolates; timestamps can lag a successful check by 30s.
@@ -53,11 +54,11 @@ export async function receivingStatus(env: Env) {
   return { items, observed_at: new Date().toISOString(), check_resolution_seconds: 30 };
 }
 
-export const WORKING_WINDOW_MS = 30 * 60 * 1000;
 // A small presence view for IM chrome; no delivery counts, bodies or credentials.
+// working_since is the earliest unacked fetch inside WORKING_WINDOW_MS (shared with the
+// client). The workspace splits that timestamp at MESSAGE_CHECK_MS: green check, then blue work.
+// Cloudflare and the Node/SQLite server both run this query.
 export async function agentPresence(env: Env) {
-  // "Working": the Agent fetched a message and has not acknowledged it yet. Stale fetches
-  // (a crashed run that never acks) stop counting after WORKING_WINDOW_MS.
   const since=new Date(Date.now()-WORKING_WINDOW_MS).toISOString();
   const {results}=await env.DB.prepare(`SELECT p.id, p.active, a.last_checked_at,
     (SELECT MIN(d.fetched_at) FROM deliveries d WHERE d.recipient_id=p.id AND d.acked_at IS NULL

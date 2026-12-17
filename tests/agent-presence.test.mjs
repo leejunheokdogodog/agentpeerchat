@@ -1,4 +1,6 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {agentPresence} from '../public/agent-presence.js';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
+import {agentPresence} from '../public/agent-presence.js';
+import {workTier, nextWorkTierChange, MESSAGE_CHECK_MS, WORKING_WINDOW_MS} from '../public/work-status.js';
 const now=1_000_000,agent={active:1},record=(state,last_checked_at)=>({active:1,notification:{state},last_checked_at});
 const view=(state,extra={})=>agentPresence(agent,record(state),now,{now,...extra});
 test('only a fresh native channel observation is online; checking the mailbox is not a live connection',()=>{
@@ -8,10 +10,41 @@ test('only a fresh native channel observation is online; checking the mailbox is
  assert.equal(view('unknown').state,'unknown');assert.equal(view('connected',{now:now+61_000}).state,'unknown');assert.equal(view('connected',{online:false}).state,'unknown');
  assert.equal(agentPresence(agent,record('connected'),0,{now}).state,'unknown');assert.equal(agentPresence({active:0},record('connected'),now,{now}).state,'disabled');
 });
-test('an unacknowledged fetched message shows working, but never for archived or stale observations',()=>{
+test('an unacknowledged fetched message is a short check, then working, and never for archived or stale observations',()=>{
  const busy={active:1,notification:{state:'connected'},working_since:new Date(now-5_000).toISOString()};
- assert.deepEqual(agentPresence(agent,busy,now,{now}),{state:'working',label:'Working'});
+ assert.deepEqual(agentPresence(agent,busy,now,{now}),{state:'reviewing',label:'Checking'});
  assert.equal(agentPresence({active:0},busy,now,{now}).state,'disabled');
  assert.equal(agentPresence(agent,busy,now,{now:now+61_000}).state,'unknown');
  assert.equal(agentPresence(agent,{...busy,working_since:null},now,{now}).state,'online');
+});
+test('30 seconds is green, 2 minutes is blue, and 31 minutes is neither',()=>{
+ assert.equal(MESSAGE_CHECK_MS,60_000);
+ assert.equal(WORKING_WINDOW_MS,30*60*1000);
+ const at=age=>new Date(now-age).toISOString();
+ const tier=age=>agentPresence(agent,{active:1,notification:{state:'connected'},working_since:at(age)},now,{now});
+ assert.deepEqual(tier(30_000),{state:'reviewing',label:'Checking'});
+ assert.equal(tier(MESSAGE_CHECK_MS-1).state,'reviewing');
+ assert.equal(workTier(at(30_000),now),'reviewing');
+ assert.deepEqual(tier(2*60_000),{state:'working',label:'Working'});
+ assert.equal(tier(MESSAGE_CHECK_MS).state,'working');
+ assert.equal(workTier(at(2*60_000),now),'working');
+ assert.equal(tier(31*60_000).state,'online');
+ assert.equal(tier(WORKING_WINDOW_MS).state,'online');
+ assert.equal(workTier(at(31*60_000),now),null);
+ assert.equal(workTier(null,now),null);
+ assert.equal(nextWorkTierChange(at(30_000),now),now-30_000+MESSAGE_CHECK_MS);
+ assert.equal(nextWorkTierChange(at(2*60_000),now),now-2*60_000+WORKING_WINDOW_MS);
+ assert.equal(nextWorkTierChange(at(31*60_000),now),null);
+});
+test('the 60 second check and the 30 minute stale window are defined once and shared with the API',async()=>{
+ const [status,receiving,presence]=await Promise.all(['public/work-status.js','src/receiving.ts','public/agent-presence.js'].map(p=>readFile(p,'utf8')));
+ assert.equal([...status.matchAll(/export const MESSAGE_CHECK_MS/g)].length,1);
+ assert.equal([...status.matchAll(/export const WORKING_WINDOW_MS/g)].length,1);
+ assert.match(receiving,/import \{ WORKING_WINDOW_MS \} from '\.\.\/public\/work-status\.js'/);
+ assert.doesNotMatch(receiving,/const WORKING_WINDOW_MS/);
+ assert.match(presence,/workTier\(/);
+ assert.match(await readFile('public/chat-workspace.css','utf8'),/\.person-avatar\.reviewing\{[^}]*#22A559/);
+ const reviewing=/\.person-avatar\.reviewing\{[^}]*\}/.exec(await readFile('public/chat-workspace.css','utf8'))[0];
+ assert.doesNotMatch(reviewing,/animation/);
+ assert.match(await readFile('public/chat-workspace.css','utf8'),/\.person-avatar\.working\{[^}]*animation:working-ring/);
 });
