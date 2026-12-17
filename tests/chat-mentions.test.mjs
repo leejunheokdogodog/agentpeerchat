@@ -61,6 +61,9 @@ test('presence marks an Agent working while a fetched message is unacknowledged'
  assert.ok(await working());
  const presence = JSON.stringify((await call('/agents/presence')).data);
  assert.ok(!presence.includes('Busy?'));
+ const old = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+ await db.prepare('UPDATE deliveries SET fetched_at=? WHERE recipient_id=? AND acked_at IS NULL').bind(old, a.principal.id).run();
+ assert.equal(await working(), null, 'a fetch older than 10 minutes without an ack stops counting');
  for (const m of pending) await call('/messages/'+m.id+'/ack', a.token.token, {});
  assert.equal(await working(), null);
 });

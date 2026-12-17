@@ -53,7 +53,7 @@ export async function receivingStatus(env: Env) {
   return { items, observed_at: new Date().toISOString(), check_resolution_seconds: 30 };
 }
 
-export const WORKING_WINDOW_MS = 30 * 60 * 1000;
+export const WORKING_WINDOW_MS = 10 * 60 * 1000;
 // A small presence view for IM chrome; no delivery counts, bodies or credentials.
 export async function agentPresence(env: Env) {
   // "Working": the Agent fetched a message and has not acknowledged it yet. Stale fetches
