@@ -8,3 +8,10 @@ test('only a fresh native channel observation is online; checking the mailbox is
  assert.equal(view('unknown').state,'unknown');assert.equal(view('connected',{now:now+61_000}).state,'unknown');assert.equal(view('connected',{online:false}).state,'unknown');
  assert.equal(agentPresence(agent,record('connected'),0,{now}).state,'unknown');assert.equal(agentPresence({active:0},record('connected'),now,{now}).state,'disabled');
 });
+test('an unacknowledged fetched message shows working, but never for archived or stale observations',()=>{
+ const busy={active:1,notification:{state:'connected'},working_since:new Date(now-5_000).toISOString()};
+ assert.deepEqual(agentPresence(agent,busy,now,{now}),{state:'working',label:'Working'});
+ assert.equal(agentPresence({active:0},busy,now,{now}).state,'disabled');
+ assert.equal(agentPresence(agent,busy,now,{now:now+61_000}).state,'unknown');
+ assert.equal(agentPresence(agent,{...busy,working_since:null},now,{now}).state,'online');
+});

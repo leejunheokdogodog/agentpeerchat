@@ -121,3 +121,7 @@ html{height:var(--app-height,100dvh);overscroll-behavior:none}body{overscroll-be
 .message-own .message-id{display:flex}
 .message-own .message-id .receipt-button{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:end;color:#656565}
 .receipt-person strong,.receipt-person span{min-width:0;overflow-wrap:anywhere}
+.person-avatar.working{box-shadow:0 0 0 2px var(--paper),0 0 0 4px #1D9BF0;animation:working-ring 1.6s ease-in-out infinite}
+.agent-presence.working .presence-dot,.presence-dot.working{background:#1D9BF0}.agent-presence.working{color:#1D9BF0}
+@keyframes working-ring{50%{box-shadow:0 0 0 2px var(--paper),0 0 0 4px #1D9BF066}}
+@media(prefers-reduced-motion:reduce){.person-avatar.working{animation:none}}
