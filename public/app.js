@@ -1,7 +1,7 @@
 import {createAppExperience,createPushClient} from './pwa.js';
 import {createDecisions,decisionAnswer,focusMessage,isDecision} from './decisions.js';
 import {answerBundle,answersFor,conclusionBoard,foldBubble,latestConclusion} from './digest.js';
-import {agentPresence} from './agent-presence.js';
+import {agentPresence,headerAgents} from './agent-presence.js';
 import {nextWorkTierChange} from './work-status.js';
 import {readAvatarModel, fillReadAvatars, avatarColor} from './read-receipts.js';
 import {t, initLanguage, getLocale} from './i18n.js';
@@ -221,10 +221,10 @@ function statusText(status){
 function presenceLabel(person){const status=presenceFor(person),record=state.presence.get(person.id);return `${person.name}: ${statusText(status)}`+(record?.last_checked_at?` · ${t('Last inbox check')}: ${new Date(record.last_checked_at).toLocaleString(getLocale())}`:'');}
 function presenceBadge(person,withName=false){const status=presenceFor(person),badge=el('span',`agent-presence ${status.state}`);badge.append(el('span','presence-dot'),document.createTextNode((withName?person.name+' · ':'')+statusText(status)));badge.title=presenceLabel(person);return badge;}
 function renderChatPresence(){
- const target=$('#chat-receiving');target.replaceChildren();const agents=state.members.filter(p=>p.kind==='agent');
- for(const person of agents.slice(0,3))target.append(presenceBadge(person,agents.length>1));
- if(agents.length>3)target.append(el('span','presence-more',`+${agents.length-3}`));
- target.hidden=!agents.length;
+ const target=$('#chat-receiving');target.replaceChildren();const {visible,hidden}=headerAgents(state.members,presenceFor);
+ for(const person of visible)target.append(presenceBadge(person,visible.length>1));
+ if(hidden)target.append(el('span','presence-more',`+${hidden}`));
+ target.hidden=!visible.length;
 }
 function renderSyncState({ status, lastSyncedAt }) {
   const node = $('#sync-state');
