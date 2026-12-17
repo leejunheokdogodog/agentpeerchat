@@ -523,6 +523,10 @@ test('only an explicit OK/보류 from the owner closes a decision request; other
   assert.equal(await open(), true);
   assert.equal((await call('/messages', { method: 'POST', idempotency: 'decision-question', body: { thread_id: room.data.thread.id, type: 'text', content: '비용은 얼마야?', reply_to: ask.data.message.id } })).status, 201);
   assert.equal(await open(), true, 'a follow-up question must not close the request');
+  for (const content of ['✅ OK 맞나요?', '⏸ 보류 이유는?', '✅ ok']) {
+    assert.equal((await call('/messages', { method: 'POST', idempotency: crypto.randomUUID(), body: { thread_id: room.data.thread.id, type: 'text', content, reply_to: ask.data.message.id } })).status, 201);
+    assert.equal(await open(), true, content);
+  }
   assert.deepEqual((await call('/decisions', { key: asker.key })).data.items, []);
   assert.equal((await call('/messages', { method: 'POST', idempotency: 'decision-ok', body: { thread_id: room.data.thread.id, type: 'text', content: '✅ OK', reply_to: ask.data.message.id } })).status, 201);
   assert.equal(await open(), false);

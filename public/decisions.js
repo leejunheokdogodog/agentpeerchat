@@ -7,7 +7,7 @@ export const DECISION_MARK=/^\s*\[(결정 요청|결정요청|결정|Decision)\]
 export const ANSWERS={ok:'✅ OK',hold:'⏸ 보류'};
 export const isDecision=(message,meId)=>message?.type==='text'&&typeof message.content==='string'&&message.sender_id!==meId&&DECISION_MARK.test(message.content);
 // Only an explicit OK / 보류 reply closes a request; a follow-up question does not.
-export const ANSWER_MARK=/^\s*(✅ OK|⏸ 보류)/;
+export const ANSWER_MARK=/^(✅ OK|⏸ 보류)$/;
 export const decisionAnswer=(messages,id,meId)=>{const reply=messages.find(m=>m.reply_to===id&&m.sender_id===meId&&m.type==='text'&&typeof m.content==='string'&&ANSWER_MARK.test(m.content));return reply?reply.content:null;};
 const node=(tag,className,text)=>{const item=document.createElement(tag);if(className)item.className=className;if(text!==undefined)item.textContent=text;return item;};
 
