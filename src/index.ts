@@ -1,4 +1,4 @@
-import {pushRoutes,notifyPush,isDecisionRequest} from './push';
+import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
 import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, browserConnect, notifyBrowsers } from './realtime';
 import { receivingStatus, agentPresence, recordInboxCheck } from './receiving';
 import { agentMailbox } from './mailbox';
@@ -324,9 +324,9 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       t.title AS thread_title, s.name AS sender_name
       FROM messages m JOIN threads t ON t.id = m.thread_id JOIN principals s ON s.id = m.sender_id
       WHERE m.type = 'text' AND m.sender_id <> ?
-        AND (m.content LIKE '"[결정 요청]%' OR m.content LIKE '"[결정요청]%' OR m.content LIKE '"[결정]%' OR m.content LIKE '"[Decision]%')
+        AND ${decisionRequestSql('m.content')}
         AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id AND r.sender_id = ? AND r.type = 'text'
-          AND r.content IN ('"✅ OK"', '"⏸ 보류"'))
+          AND ${decisionAnswerSql('r.content')})
       ORDER BY m.seq DESC LIMIT 50`).bind(p.id, p.id).all<{ content: string }>();
     return json({ items: results.map(row => ({ ...row, content: JSON.parse(row.content) })) });
   }
@@ -435,10 +435,14 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     // The owner's OK/보류 on a decision request is stored at most once per request, whatever key
     // the client sent: all such answers share one idempotency key, so two devices answering
     // at once hit the (sender_id, idempotency_key) UNIQUE constraint and the second gets 409.
-    if (p.kind === 'owner' && type === 'text' && replyTo && typeof content === 'string' && /^(✅ OK|⏸ 보류)$/.test(content.trim())) {
-      const target = await env.DB.prepare(`SELECT 1 AS ok FROM messages WHERE id = ? AND type = 'text'
-        AND (content LIKE '"[결정 요청]%' OR content LIKE '"[결정요청]%' OR content LIKE '"[결정]%' OR content LIKE '"[Decision]%')`).bind(replyTo).first();
-      if (target) key = `decision:${replyTo}`;
+    // An answer recorded earlier under another key (older clients used decision-ok-<id> and
+    // decision-hold-<id>) is reused, so a later opposite answer conflicts instead of adding one.
+    if (p.kind === 'owner' && type === 'text' && replyTo && isDecisionAnswer(content)) {
+      const target = await env.DB.prepare(`SELECT 1 AS ok FROM messages WHERE id = ? AND type = 'text' AND ${decisionRequestSql('content')}`).bind(replyTo).first();
+      if (target) {
+        const earlier = await env.DB.prepare(`SELECT idempotency_key FROM messages WHERE reply_to = ? AND sender_id = ? AND type = 'text' AND ${decisionAnswerSql('content')} ORDER BY seq LIMIT 1`).bind(replyTo, p.id).first<{ idempotency_key: string }>();
+        key = earlier?.idempotency_key ?? `decision:${replyTo}`;
+      }
     }
     // Compare before resolving participants so retries remain valid after an agent is disabled.
     const existing = await env.DB.prepare('SELECT id, request_hash FROM messages WHERE sender_id = ? AND idempotency_key = ?')

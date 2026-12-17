@@ -553,6 +553,31 @@ test('an agent replies to a message once; the native receiver reply and people a
   assert.equal((await reply('Owner note 2', 'reply-once-owner-2', ownerKey)).status, 201);
 });
 
+test('decision matching ignores surrounding whitespace and honours answers stored under older keys', async () => {
+  const made = (await call('/agents', { method: 'POST', body: { name: 'Spacer' } })).data, asker = made.token.token;
+  const room = (await call('/threads', { method: 'POST', key: asker, body: { title: 'Whitespace decisions', members: [ownerId] } })).data.thread;
+  const ask = async (content, k) => (await call('/messages', { method: 'POST', key: asker, idempotency: k, body: { thread_id: room.id, type: 'text', content } })).data.message;
+  const answer = (id, content) => call('/messages', { method: 'POST', idempotency: crypto.randomUUID(), body: { thread_id: room.id, type: 'text', content, reply_to: id } });
+  const pending = async id => (await call('/decisions')).data.items.some(item => item.id === id);
+  const answers = async id => (await call(`/threads/${room.id}`)).data.items.filter(m => m.reply_to === id).length;
+  // 1. A request with leading whitespace is a request everywhere.
+  const spaced = await ask('  \n[결정 요청] 공백 요청', 'ws-ask-1');
+  assert.equal(await pending(spaced.id), true);
+  const [a1, a2] = await Promise.all([answer(spaced.id, '✅ OK'), answer(spaced.id, '⏸ 보류')]);
+  assert.deepEqual([a1.status, a2.status].sort(), [201, 409]); assert.equal(await pending(spaced.id), false); assert.equal(await answers(spaced.id), 1);
+  // 2. An answer with surrounding whitespace closes the request; a later opposite answer conflicts.
+  const padded = await ask('[결정] 패딩 답', 'ws-ask-2');
+  assert.equal((await answer(padded.id, ' ✅ OK \n')).status, 201); assert.equal(await pending(padded.id), false);
+  assert.equal((await answer(padded.id, '⏸ 보류')).status, 409); assert.equal(await answers(padded.id), 1);
+  // 3. An answer stored under an older client key still blocks the opposite answer.
+  const legacy = await ask('[결정 요청] 예전 키', 'ws-ask-3');
+  const first = await answer(legacy.id, '✅ OK'); assert.equal(first.status, 201);
+  await db.prepare('UPDATE messages SET idempotency_key = ? WHERE id = ?').bind('decision-ok-' + legacy.id, first.data.message.id).run();
+  assert.equal((await answer(legacy.id, '⏸ 보류')).status, 409);
+  const again = await answer(legacy.id, '✅ OK'); assert.equal(again.status, 200); assert.equal(again.data.message.id, first.data.message.id);
+  assert.equal(await answers(legacy.id), 1);
+});
+
 test('principal cap is enforced atomically, so the directory never silently truncates new identities', async () => {
   const count = (await db.prepare('SELECT COUNT(*) AS n FROM principals').first()).n;
   const statements = Array.from({ length: 199 - count }, (_, n) => db.prepare("INSERT INTO principals(id, name, kind) VALUES (?, ?, 'agent')").bind(`cap_${n}`, `Capacity ${n}`));
