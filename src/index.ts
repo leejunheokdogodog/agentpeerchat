@@ -408,7 +408,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     return json({ thread: { ...decorateThread(viewerTitle(thread, members, p.id) as Record<string, unknown>), members }, ...page });
   }
   if (path === '/messages' && method === 'POST') {
-    const b = await body(request), key = str(request.headers.get('Idempotency-Key'), 'Idempotency-Key', 128);
+    const b = await body(request);let key = str(request.headers.get('Idempotency-Key'), 'Idempotency-Key', 128);
     const type = str(b.type, 'type', 16) as Message['type'];
     if (!['text', 'json', 'url', 'artifact'].includes(type)) fail(400, 'invalid_type', 'Message type must be text, json, url, or artifact.');
     let content: unknown = b.content;
@@ -432,6 +432,14 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     if (replyTo && typeof destination !== 'string') fail(400, 'invalid_destination', 'Replies require thread_id.');
     // Keep legacy hashes unchanged when no reply relationship was supplied.
     const requestHash = await hash(JSON.stringify({ destination, type, content, ...(replyTo ? { reply_to: replyTo } : {}), ...(mentions.length ? { mentions } : {}) }));
+    // The owner's OK/보류 on a decision request is stored at most once per request, whatever key
+    // the client sent: all such answers share one idempotency key, so two devices answering
+    // at once hit the (sender_id, idempotency_key) UNIQUE constraint and the second gets 409.
+    if (p.kind === 'owner' && type === 'text' && replyTo && typeof content === 'string' && /^(✅ OK|⏸ 보류)$/.test(content.trim())) {
+      const target = await env.DB.prepare(`SELECT 1 AS ok FROM messages WHERE id = ? AND type = 'text'
+        AND (content LIKE '"[결정 요청]%' OR content LIKE '"[결정요청]%' OR content LIKE '"[결정]%' OR content LIKE '"[Decision]%')`).bind(replyTo).first();
+      if (target) key = `decision:${replyTo}`;
+    }
     // Compare before resolving participants so retries remain valid after an agent is disabled.
     const existing = await env.DB.prepare('SELECT id, request_hash FROM messages WHERE sender_id = ? AND idempotency_key = ?')
       .bind(p.id, key).first<{ id: string; request_hash: string }>();
