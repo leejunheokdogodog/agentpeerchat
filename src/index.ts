@@ -326,7 +326,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       WHERE m.type = 'text' AND m.sender_id <> ?
         AND (m.content LIKE '"[결정 요청]%' OR m.content LIKE '"[결정요청]%' OR m.content LIKE '"[결정]%' OR m.content LIKE '"[Decision]%')
         AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id AND r.sender_id = ? AND r.type = 'text'
-          AND (r.content LIKE '"✅ OK%' OR r.content LIKE '"⏸ 보류%'))
+          AND r.content IN ('"✅ OK"', '"⏸ 보류"'))
       ORDER BY m.seq DESC LIMIT 50`).bind(p.id, p.id).all<{ content: string }>();
     return json({ items: results.map(row => ({ ...row, content: JSON.parse(row.content) })) });
   }
