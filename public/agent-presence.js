@@ -17,3 +17,15 @@ export function agentPresence(person,record,observedAt,{now=Date.now(),online=gl
  if(record.last_checked_at&&now-Date.parse(record.last_checked_at)<90000)return {state:'checking',label:'Mailbox checked recently'};
  return {state:'offline',label:'Offline'};
 }
+
+export function headerAgents(members, presenceFor) {
+ const stalled = [], others = [];
+ for (const person of members) {
+  if (person.kind !== 'agent') continue;
+  const {state} = presenceFor(person);
+  if (state === 'disabled') continue;
+  (state === 'stalled' ? stalled : others).push(person);
+ }
+ const visible = stalled.concat(others.slice(0, Math.max(0, 3 - stalled.length)));
+ return {visible, hidden: stalled.length + others.length - visible.length};
+}

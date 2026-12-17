@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
-import {agentPresence} from '../public/agent-presence.js';
+import {agentPresence,headerAgents} from '../public/agent-presence.js';
 import {workTier, nextWorkTierChange, MESSAGE_CHECK_MS, WORKING_WINDOW_MS} from '../public/work-status.js';
 const now=1_000_000,agent={active:1},record=(state,last_checked_at)=>({active:1,notification:{state},last_checked_at});
 const view=(state,extra={})=>agentPresence(agent,record(state),now,{now,...extra});
@@ -55,4 +55,12 @@ test('a message nobody picked up for over 10 minutes shows the agent as stalled,
  assert.equal(agentPresence(agent,waiting(9*60_000),t,{now:t}).state,'online');
  assert.equal(agentPresence(agent,{...waiting(11*60_000),working_since:new Date(t-120_000).toISOString()},t,{now:t}).state,'working');
  assert.equal(agentPresence({active:0},waiting(11*60_000),t,{now:t}).state,'disabled');
+});
+
+test('room header prioritizes stalled agents and excludes archived accounts',()=>{
+ const agents=['disabled','online','checking','working','stalled'].map(state=>({kind:'agent',state}));
+ const result=headerAgents([{kind:'owner'},...agents],p=>p);
+ assert.deepEqual(result,{visible:[agents[4],agents[1],agents[2]],hidden:1});
+ const stalled=agents.slice(1).map(p=>({...p,state:'stalled'}));
+ assert.deepEqual(headerAgents(stalled,p=>p),{visible:stalled,hidden:0});
 });
