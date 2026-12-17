@@ -1,7 +1,10 @@
 import {t} from './i18n.js';
 export function createAppExperience({installButton,settingsButton,banner,showHelp,onPush,onResume}){
  let deferred,registration;const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
- const viewport=()=>{const view=window.visualViewport;document.documentElement.style.setProperty('--app-height',`${view?.height||innerHeight}px`);document.documentElement.style.setProperty('--viewport-top',`${view?.offsetTop||0}px`);};
+ // iOS keeps the layout viewport full height under the keyboard and pans the
+ // visual viewport instead. Pin the app to the visible area (top + height) and
+ // flag the open keyboard so the bottom tab bar can step aside.
+ const viewport=()=>{const view=window.visualViewport,height=view?.height||innerHeight,top=view?.offsetTop||0,root=document.documentElement;root.style.setProperty('--app-height',`${height}px`);root.style.setProperty('--viewport-top',`${top}px`);const field=document.activeElement,typing=!!field&&(field.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(field.tagName));root.classList.toggle('keyboard-open',typing&&innerHeight-height>120);};
  const connectivity=()=>{banner.hidden=navigator.onLine!==false;banner.textContent=t('You’re offline. Your draft is saved; reconnect to send.');document.body.classList.toggle('app-offline',navigator.onLine===false);};
  const translate=()=>{installButton.title=installButton.ariaLabel=t('Install app');settingsButton.textContent=t(standalone()?'App installed':'Install app');connectivity();};
  window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;installButton.hidden=standalone();});window.addEventListener('appinstalled',()=>{deferred=null;installButton.hidden=true;translate();});
