@@ -9,7 +9,7 @@ export function resolveMentions(text, members, selected = []) {
   const found = members.filter(person => new RegExp('(?:^|\\s)@' + escaped(person.name) + '(?=$|[\\s.,!?，。！？:：;；])', 'iu').test(text));
   return [...new Set(found.filter(person => selected.includes(person.id) || found.filter(other => other.name.toLowerCase() === person.name.toLowerCase()).length === 1).map(person => person.id))].sort();
 }
-export function createComposer({input,form,popup,mentionButton,replyBar,replyName,replyText,cancelReply,feedback,counter,getMembers,getMe,onSubmit,onDraft}) {
+export function createComposer({input,form,popup,mentionButton,replyBar,replyName,replyText,cancelReply,feedback,counter,getMembers,getMe,onSubmit,onDraft,newerAfter}) {
   let matches = [], index = 0, query = null, selected = [], replying = null, thread = null, enabled = false, busy = false, composing = false, submitAfterComposition = false, saveTimer = null;
   const coarse = globalThis.matchMedia?.('(pointer:coarse)') ?? {matches:false};
   const autoSized = globalThis.CSS?.supports?.('field-sizing','content') === true;
@@ -33,6 +33,8 @@ export function createComposer({input,form,popup,mentionButton,replyBar,replyNam
     const targets = payload().mentions || [];
     feedback.textContent = targets.length ? t('Notifying {0}',targets.map(id => members().find(p => p.id === id)?.name).filter(Boolean).join(', ')) : t(coarse.matches?'Tap send to send · Enter for a new line':'Enter to send · Shift + Enter for a new line');
     replyBar.hidden = !replying; if(replying){replyName.textContent=t('Replying to {0}',getMembers().find(p=>p.id===replying.sender_id)?.name || t('a message'));replyText.textContent=typeof replying.content==='string'?replying.content:JSON.stringify(replying.content);}
+    // Replying to an older message: say how many messages came after it, so the answer is not stale.
+    const newer=replying?newerAfter?.(replying.id)||0:0;replyBar.classList.toggle('reply-stale',newer>0);if(newer>0)replyName.textContent+=` · 뒤에 새 글 ${newer}개`;
   }
   function choose(person) {
     if (!query || !person) return;

@@ -48,3 +48,11 @@ test('the 60 second check and the 30 minute stale window are defined once and sh
  assert.doesNotMatch(reviewing,/animation/);
  assert.match(await readFile('public/chat-workspace.css','utf8'),/\.person-avatar\.working\{[^}]*animation:working-ring/);
 });
+test('a message nobody picked up for over 10 minutes shows the agent as stalled, unless it is busy working',()=>{
+ const t=2_000_000,base={active:1,notification:{state:'connected'}};
+ const waiting=ms=>({...base,waiting_since:new Date(t-ms).toISOString()});
+ assert.deepEqual(agentPresence(agent,waiting(11*60_000),t,{now:t}),{state:'stalled',label:'Stalled'});
+ assert.equal(agentPresence(agent,waiting(9*60_000),t,{now:t}).state,'online');
+ assert.equal(agentPresence(agent,{...waiting(11*60_000),working_since:new Date(t-120_000).toISOString()},t,{now:t}).state,'working');
+ assert.equal(agentPresence({active:0},waiting(11*60_000),t,{now:t}).state,'disabled');
+});
