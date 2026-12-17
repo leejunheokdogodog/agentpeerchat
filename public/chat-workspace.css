@@ -158,3 +158,8 @@ body:has(#shell:not([hidden])) .shell{height:100%}
 
 .conclusion-board{position:sticky;top:0;z-index:5;display:flex;flex-direction:column;gap:3px;width:calc(100% - 24px);margin:0 12px 10px;padding:9px 13px;background:#FFF8E6;border:1px solid #F0D58A;border-radius:12px;text-align:left;font:inherit;color:#262626;cursor:pointer;box-shadow:0 2px 10px #0000000f}.conclusion-head{display:flex;gap:8px;align-items:center;font-size:12px}.conclusion-label{font-weight:700;color:#8A5A00}.conclusion-sender{color:#8E8E8E}.conclusion-text{font-size:13px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
 .bubble-folded{max-height:10.5em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent);mask-image:linear-gradient(#000 70%,transparent)}.fold-toggle{display:block;margin:4px 0 0 6px;padding:4px 8px;border:0;background:none;color:#0095F6;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+/* Answers to a request, grouped under it. */
+.answer-bundle{display:flex;flex-direction:column;gap:2px;margin:6px 0 2px;padding:6px 8px;max-width:min(520px,100%);background:#F5F9FF;border:1px solid #D6E6FA;border-radius:12px}
+.answer-bundle-head{font-size:11px;font-weight:700;color:#3B6FB6;padding:0 4px 2px}
+.answer-row{display:flex;gap:6px;align-items:baseline;min-width:0;padding:4px;border:0;border-radius:8px;background:none;font:inherit;font-size:12px;color:#262626;text-align:left;cursor:pointer}
+.answer-row:hover{background:#EAF2FD}.answer-row strong{flex:0 0 auto;font-weight:650}.answer-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#555}

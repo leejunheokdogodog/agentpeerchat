@@ -3,6 +3,9 @@ import type {Env} from './types';
 import {body,fail,hash} from './security';
 import {validBrowserKey} from './realtime';
 const encode=(data:Uint8Array)=>btoa(String.fromCharCode(...data)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+// A text message that asks the owner to decide (same marks as public/decisions.js).
+export const isDecisionRequest=(type:unknown,content:unknown)=>type==='text'&&typeof content==='string'&&/^\s*\[(결정 요청|결정요청|결정|Decision)\]/.test(content);
+const missingMode=(error:unknown)=>String((error as Error)?.message||error).includes('push_mode');
 export function pushEndpoint(value:unknown):string {
  if(typeof value!=='string'||value.length>2048)fail(400,'invalid_subscription','Invalid push subscription.');
  let url:URL;try{url=new URL(value);}catch{fail(400,'invalid_subscription','Invalid push subscription.');}
@@ -32,17 +35,22 @@ export async function pushRoutes(request:Request,env:Env,path:string,principal:s
  await configuration(env);
  const existing=await env.DB.prepare('SELECT principal_id FROM push_subscriptions WHERE endpoint_hash=?').bind(digest).first<{principal_id:string}>();
  if(existing&&existing.principal_id!==principal)fail(409,'subscription_conflict','This browser subscription belongs to another identity.');
- const result=await env.DB.prepare(`INSERT INTO push_subscriptions(endpoint_hash,principal_id,token_id,endpoint,p256dh,auth,language,updated_at)
- SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM push_subscriptions WHERE principal_id=?)<16 OR EXISTS(SELECT 1 FROM push_subscriptions WHERE endpoint_hash=?)
- ON CONFLICT(endpoint_hash) DO UPDATE SET token_id=excluded.token_id,p256dh=excluded.p256dh,auth=excluded.auth,language=excluded.language,updated_at=excluded.updated_at WHERE push_subscriptions.principal_id=excluded.principal_id`)
- .bind(digest,principal,token,endpoint,p256dh,auth,b.language==='zh'?'zh':'en',new Date().toISOString(),principal,digest).run();
+ const language=b.language==='zh'?'zh':'en',mode=b.mode==='decisions'?'decisions':'all',now=new Date().toISOString();
+ const upsert=(withMode:boolean)=>env.DB.prepare(`INSERT INTO push_subscriptions(endpoint_hash,principal_id,token_id,endpoint,p256dh,auth,language,updated_at${withMode?',push_mode':''})
+ SELECT ?,?,?,?,?,?,?,?${withMode?',?':''} WHERE (SELECT COUNT(*) FROM push_subscriptions WHERE principal_id=?)<16 OR EXISTS(SELECT 1 FROM push_subscriptions WHERE endpoint_hash=?)
+ ON CONFLICT(endpoint_hash) DO UPDATE SET token_id=excluded.token_id,p256dh=excluded.p256dh,auth=excluded.auth,language=excluded.language,updated_at=excluded.updated_at${withMode?',push_mode=excluded.push_mode':''} WHERE push_subscriptions.principal_id=excluded.principal_id`)
+ .bind(...[digest,principal,token,endpoint,p256dh,auth,language,now,...(withMode?[mode]:[]),principal,digest]).run();
+ // Tolerate an instance whose push_mode migration has not been applied yet.
+ let result;try{result=await upsert(true);}catch(error){if(!missingMode(error))throw error;result=await upsert(false);}
  if(!result.meta.changes)fail(409,'subscription_limit','Remove an old notification subscription before adding another.');
  return Response.json({ok:true},{status:201,headers:{'Cache-Control':'no-store'}});
 }
-export async function notifyPush(env:Env,recipients:string[],thread:string,origin:string,send:typeof fetch=fetch){
+export async function notifyPush(env:Env,recipients:string[],thread:string,origin:string,send:typeof fetch=fetch,{decision=false}:{decision?:boolean}={}){
  if(!recipients.length)return;
- const {results}=await env.DB.prepare(`SELECT s.* FROM push_subscriptions s JOIN tokens t ON t.id=s.token_id JOIN principals p ON p.id=s.principal_id
- WHERE s.principal_id IN (${recipients.map(()=>'?').join(',')}) AND p.active=1 AND p.kind IN ('owner','human') AND t.revoked_at IS NULL ORDER BY s.updated_at DESC LIMIT 64`).bind(...recipients).all<{endpoint_hash:string;principal_id:string;token_id:string;endpoint:string;p256dh:string;auth:string;language:string}>();
+ // Devices set to 'decisions' only hear about decision requests.
+ const select=(withMode:boolean)=>env.DB.prepare(`SELECT s.* FROM push_subscriptions s JOIN tokens t ON t.id=s.token_id JOIN principals p ON p.id=s.principal_id
+ WHERE s.principal_id IN (${recipients.map(()=>'?').join(',')}) AND p.active=1 AND p.kind IN ('owner','human') AND t.revoked_at IS NULL${withMode&&!decision?" AND s.push_mode<>'decisions'":''} ORDER BY s.updated_at DESC LIMIT 64`).bind(...recipients).all<{endpoint_hash:string;principal_id:string;token_id:string;endpoint:string;p256dh:string;auth:string;language:string}>();
+ let results;try{({results}=await select(true));}catch(error){if(!missingMode(error))throw error;({results}=await select(false));}
  if(!results.length)return;const config=await configuration(env);let next=0;
  await Promise.all(Array.from({length:Math.min(8,results.length)},async()=>{while(next<results.length){const row=results[next++];try{
   if(!await validBrowserKey(env,row.principal_id,row.token_id)){await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint_hash=?').bind(row.endpoint_hash).run();continue;}

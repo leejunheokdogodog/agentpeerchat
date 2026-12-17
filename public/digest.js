@@ -28,3 +28,15 @@ export function conclusionBoard(message,senderName,onJump){
   board.addEventListener('click',()=>onJump(message.id));
   return board;
 }
+
+// Answers grouped under the request they reply to, one row per reply in time order,
+// so parallel answers to different requests don't blur together in the timeline.
+export const answersFor=(messages,id)=>{const original=messages.find(m=>m.id===id);return messages.filter(m=>m.reply_to===id&&m.sender_id!==original?.sender_id);};
+const firstLine=message=>{const value=message.type==='text'&&typeof message.content==='string'?message.content:message.type==='json'?'JSON':message.type==='photo'?'사진':'첨부';return value.replace(/\s+/g,' ').trim().slice(0,90);};
+export function answerBundle(replies,nameOf,onJump){
+  if(!replies.length)return null;
+  const bundle=node('div','answer-bundle');bundle.setAttribute('role','group');bundle.setAttribute('aria-label',`답변 ${replies.length}개`);
+  bundle.append(node('span','answer-bundle-head',`↳ 답변 ${replies.length}`));
+  for(const reply of replies){const row=node('button','answer-row');row.type='button';row.append(node('strong','',nameOf(reply.sender_id)),node('span','',firstLine(reply)));row.addEventListener('click',()=>onJump(reply.id));bundle.append(row);}
+  return bundle;
+}

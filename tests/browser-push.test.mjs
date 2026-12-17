@@ -14,6 +14,14 @@ test('only authenticated browsers can subscribe; invalid endpoints, redirects an
 test('per-instance keys remain stable across simultaneous first use and never expose the private key',async()=>{
  const values=await Promise.all(Array.from({length:4},async()=>{const r=await api('/push/key',browser());assert.equal(r.status,200);return r.json();}));assert.equal(new Set(values.map(v=>v.public_key)).size,1);for(const value of values){assert.deepEqual(Object.keys(value),['public_key']);assert.equal(Buffer.from(value.public_key,'base64url').length,65);}
 });
+test('decisions-only devices are pushed only for decision requests',async()=>{
+ const sub=await subscription('https://fcm.googleapis.com/fcm/send/decisions-device');assert.equal((await api('/push/subscriptions',browser({...sub,mode:'decisions'}))).status,201);const identity=(await(await api('/me')).json()).principal;
+ const count=async options=>{let n=0;await push.notifyPush({DB:db},[identity.id],'thr_private',origin,async()=>{n++;return new Response('',{status:201});},options);return n;};
+ assert.equal(await count(),0);assert.equal(await count({decision:true}),1);
+ assert.equal(push.isDecisionRequest('text','[결정 요청] 배포할까요?'),true);assert.equal(push.isDecisionRequest('text','결정 요청 없음'),false);assert.equal(push.isDecisionRequest('json','[결정] x'),false);
+ assert.equal((await api('/push/subscriptions',browser({...sub,mode:'all'}))).status,201);assert.equal(await count(),1);
+ assert.equal((await api('/push/subscriptions',browser({endpoint:sub.endpoint},'DELETE'))).status,200);
+});
 test('push payloads are encrypted, target valid recipient sessions, and expired subscriptions are removed',async()=>{
  const sub=await subscription();assert.equal((await api('/push/subscriptions',browser({...sub,language:'zh'}))).status,201);const identity=(await(await api('/me')).json()).principal;
  const calls=[];await push.notifyPush({DB:db},[identity.id],'thr_private',origin,async(url,options)=>{calls.push({url,options});return new Response('',{status:201});});assert.equal(calls.length,1);const call=calls[0];assert.equal(call.options.redirect,'error');const headers=new Headers(call.options.headers);assert.equal(headers.get('Content-Encoding'),'aes128gcm');assert.match(headers.get('Authorization'),/^vapid /);assert.ok(!Buffer.from(call.options.body).includes(Buffer.from('thr_private')));assert.ok(!JSON.stringify([...headers]).includes(owner));
