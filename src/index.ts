@@ -3,6 +3,7 @@ import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, brows
 import { receivingStatus, agentPresence, recordInboxCheck } from './receiving';
 import { agentMailbox } from './mailbox';
 import { avatarValue } from './avatar';
+import { countRequest, planOf, usageReport } from './usage';
 import { pairingPublic, pairingOwner } from './pairing';
 import { ownerLoginRedeem, ownerLoginAgent } from './owner-login';
 import type { Env, Message, Principal } from './types';
@@ -315,6 +316,11 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const threadMembersList = await threadMembers(env, threadId);
     return json({ thread: { ...decorateThread(viewerTitle(await threadAccess(env, threadId, p), threadMembersList, p.id) as Record<string, unknown>), members: threadMembersList } }, 201);
   }
+  if (path === '/usage' && method === 'GET') {
+    // Owner-only: self-counted usage against the plan, with a warning at 80%.
+    if (p.kind !== 'owner') fail(403, 'forbidden', 'Only the owner can view server usage.');
+    return json(await usageReport(env.DB, planOf(env.USAGE_PLAN)));
+  }
   if (path === '/decisions' && method === 'GET') {
     // Open decision requests for the owner: text messages that start with
     // "[결정 요청]" (or "[결정]" / "[Decision]") without an explicit ✅ OK / ⏸ 보류
@@ -575,7 +581,11 @@ export default {
     let response: Response;
     try {
       const url = new URL(request.url);
-      if (url.pathname === '/api/v1' || url.pathname.startsWith('/api/v1/')) response = await api(request, env, url, ctx);
+      if (url.pathname === '/api/v1' || url.pathname.startsWith('/api/v1/')) {
+        const counted = countRequest(env.DB).catch(() => {});
+        if (ctx) ctx.waitUntil(counted); else await counted;
+        response = await api(request, env, url, ctx);
+      }
       else if (url.pathname.startsWith('/api/')) response = json({ error: { code: 'not_found', message: 'Use /api/v1.', request_id: requestId } }, 404);
       else response = await env.ASSETS.fetch(request);
     } catch (error) {

@@ -148,7 +148,7 @@ function showSecret(title, description, value, extra = '', options = {}) {
 async function enter() {
   state.me = (await api('/me')).principal; $('.skip-link').href = '#conversations';
   $('#onboarding').hidden = true; $('#shell').hidden = false; $('#menu-toggle').hidden = false;
-  $('#my-name').textContent = state.me.name; if(state.me.kind!=='agent')void decisions.refresh(true); $('#my-role').textContent = state.me.kind === 'owner' ? t("拥有者") : t("联系人");
+  $('#my-name').textContent = state.me.name; if(state.me.kind!=='agent')void decisions.refresh(true);if(state.me.kind==='owner')void checkUsage(true); $('#my-role').textContent = state.me.kind === 'owner' ? t("拥有者") : t("联系人");
   $('#my-avatar').textContent = state.me.name.slice(0, 1).toUpperCase(); $('#composer-name').textContent = state.me.name;
   document.querySelectorAll('.owner-only').forEach(node => { node.hidden = state.me.kind !== 'owner'; });
   if (state.view === 'receiving' && state.me.kind !== 'owner') showView('conversations');
@@ -239,7 +239,10 @@ const chatSync = createChatSync({
   refresh: refreshData, onState: renderSyncState,
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t("Session ended. Sign in again.")); }
 });
-const appExperience=createAppExperience({installButton:$('#install-app'),settingsButton:$('#install-app-settings'),banner:$('#connection-banner'),showHelp:(title,description)=>{openModal(title,description,async()=>$('#modal').close());$('#modal-submit').textContent=t('Close');},onPush:()=>{if(state.me)void decisions.refresh(true);return state.me?chatSync.pushRefresh():Promise.resolve();},onResume:()=>{composer.update();return state.me?chatSync.refresh():Promise.resolve();}});
+// Owner-only: warn when self-counted server usage reaches 80% of the plan (checked at most every 30 minutes).
+let usageCheckedAt=0;
+async function checkUsage(force=false){if(!force&&Date.now()-usageCheckedAt<30*60*1000)return;usageCheckedAt=Date.now();let report;try{report=await api('/usage');}catch{return;}const banner=$('#usage-banner');if(!banner)return;const hot=(report.items||[]).filter(item=>item.ratio>=0.8);banner.hidden=!hot.length;banner.textContent=hot.length?'⚠️ 서버 사용량 경고: '+hot.map(item=>`${item.label} ${Math.round(item.ratio*100)}%`).join(', ')+' (요금제 한도 기준)':'';}
+const appExperience=createAppExperience({installButton:$('#install-app'),settingsButton:$('#install-app-settings'),banner:$('#connection-banner'),showHelp:(title,description)=>{openModal(title,description,async()=>$('#modal').close());$('#modal-submit').textContent=t('Close');},onPush:()=>{if(state.me)void decisions.refresh(true);return state.me?chatSync.pushRefresh():Promise.resolve();},onResume:()=>{composer.update();if(state.me?.kind==='owner')void checkUsage();return state.me?chatSync.refresh():Promise.resolve();}});
 const pushClient=createPushClient({api,experience:appExperience,language:()=>getLocale().startsWith('zh')?'zh':'en',onMode:applied=>{const box=$('#push-decisions-only');if(box&&!box.disabled)box.checked=applied==='decisions';}});
 {const box=$('#push-decisions-only');box.checked=pushClient.mode()==='decisions';box.addEventListener('change',async()=>{box.disabled=true;const want=box.checked?'decisions':'all',result=await pushClient.setMode(want);box.disabled=false;box.checked=result.mode==='decisions';
   if(!result.ok)toast(result.error?'알림 설정을 저장하지 못했어요. 연결을 확인하고 다시 시도해 주세요.':'서버가 아직 이 설정을 지원하지 않아 모든 메시지 알림이 계속 와요.');else if(result.pending)toast('알림을 켜면 이 설정이 적용돼요.');else toast(want==='decisions'?'이제 결정 요청만 알려요.':'모든 메시지를 알려요.');});}
