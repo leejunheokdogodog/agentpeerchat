@@ -458,6 +458,14 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
         // cross-thread message IDs are indistinguishable to the caller.
         const original = await env.DB.prepare('SELECT id FROM messages WHERE id = ? AND thread_id = ?').bind(replyTo, threadId).first();
         if (!original) fail(404, 'not_found', 'Message not found.');
+        // An agent answers a message once. A second reply to the same message (often to an
+        // old message) is refused; follow-ups go out as a new message without reply_to.
+        // The native receiver's automatic reply (key native-reply-<id>) is exempt, so a
+        // receiver can never get stuck unable to acknowledge its input.
+        if (p.kind === 'agent' && !key.startsWith('native-reply-')) {
+          const earlier = await env.DB.prepare('SELECT 1 AS ok FROM messages WHERE reply_to = ? AND sender_id = ? AND idempotency_key <> ? LIMIT 1').bind(replyTo, p.id, key).first();
+          if (earlier) fail(409, 'already_replied', 'You already replied to this message. Send a new message without reply_to to add more.');
+        }
       }
       const members = await threadMembers(env, threadId);
       if (!members.some(m => m.id === p.id) && (await threadAccess(env, threadId, p)).kind === 'direct') fail(403, 'direct_observer', 'You can observe this conversation; create a group to join it.');

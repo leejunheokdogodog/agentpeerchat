@@ -303,7 +303,7 @@ async function selectThread(threadId) {
   composer.select(threadId); $('#jump-latest').hidden=true;
   try{localStorage.setItem('agentpeerchat.last-thread.'+state.me.id,threadId);}catch{}
   history.replaceState(null,'',location.pathname+location.search+'#thread='+encodeURIComponent(threadId));
-  state.seenAtOpen = {threadId, count: notifications.seenCount(threadId)}; state.unread = null;
+  state.seenAtOpen = {threadId, count: notifications.seenCount(threadId) ?? (notifications.ready() ? 0 : undefined)}; state.unread = null;
   state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
   resetRoomUploads();
   $('#observe-actions').hidden = true; $('#message-text').disabled = true; $('#send-button').disabled = true;
@@ -328,7 +328,7 @@ async function loadMessages(forceScroll = false) {
   updateRoomPhoto();
   $('#add-members').hidden = result.last.thread.kind === 'direct';
   // Opening a room with unread messages: remember where they start so they can be read in order.
-  if(forceScroll&&state.seenAtOpen?.threadId===threadId){const seen=state.seenAtOpen.count;state.seenAtOpen=null;const total=Number(result.last.thread.message_count||0),loaded=state.messages.length+result.items.length;state.unread=seen!==undefined&&total>seen&&total-seen<loaded?{threadId,count:total-seen,index:loaded-(total-seen)}:null;}
+  if(forceScroll&&state.seenAtOpen?.threadId===threadId){const seen=state.seenAtOpen.count;state.seenAtOpen=null;const total=Number(result.last.thread.message_count||0),loaded=state.messages.length+result.items.length;state.unread=seen!==undefined&&total>seen&&total-seen<=loaded?{threadId,count:total-seen,index:loaded-(total-seen)}:null;}
   notifications.read(result.last.thread,{force:forceScroll});renderThreads();
   renderMembers();renderChatPresence();
   if (result.items.length || forceScroll) {
