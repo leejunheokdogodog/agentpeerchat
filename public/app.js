@@ -509,7 +509,7 @@ function renderMessages(forceScroll=false) {
   // Divider before the first unread message from someone else, counting only others' messages.
   let unread=null,unreadMark=null;if(state.unread?.threadId===state.selected){const rest=state.messages.slice(state.unread.index),offset=rest.findIndex(m=>m.sender_id!==state.me?.id);if(offset>=0)unread={index:state.unread.index+offset,count:rest.filter(m=>m.sender_id!==state.me?.id).length+(state.unread.older||0),older:state.unread.older||0};}
   for(const [index,message] of state.messages.entries()){
-    if(unread&&index===unread.index){unreadMark=el('div','unread-divider');unreadMark.append(el('span','',unread.older?`안 읽은 글 ${unread.count}개 · 위로 올리면 더 있어요`:`여기부터 안 읽은 글 ${unread.count}개`));list.append(unreadMark);}
+    if(unread&&index===unread.index){unreadMark=el('div','unread-divider');unreadMark.append(el('span','',unread.older?`안 읽은 글 ${unread.count}개 · 지금 ${unread.count-unread.older}개 표시`:`여기부터 안 읽은 글 ${unread.count}개`));list.append(unreadMark);}
     const day=new Date(message.created_at).toLocaleDateString(getLocale()),continued=day===previousDay&&previous?.sender_id===message.sender_id&&!message.reply_to&&new Date(message.created_at)-new Date(previous.created_at)<300000;
     if(day!==previousDay){const separator=el('div','date-separator');separator.append(el('span','',date(message.created_at)));list.append(separator);previousDay=day;}
     const person=state.principals.find(p=>p.id===message.sender_id),name=person?.name||message.sender_id;
