@@ -1,4 +1,5 @@
 import {createAppExperience,createPushClient} from './pwa.js';
+import {createDecisions,decisionAnswer,focusMessage,isDecision} from './decisions.js';
 import {agentPresence} from './agent-presence.js';
 import {nextWorkTierChange} from './work-status.js';
 import {readAvatarModel, fillReadAvatars, avatarColor} from './read-receipts.js';
@@ -146,7 +147,7 @@ function showSecret(title, description, value, extra = '', options = {}) {
 async function enter() {
   state.me = (await api('/me')).principal; $('.skip-link').href = '#conversations';
   $('#onboarding').hidden = true; $('#shell').hidden = false; $('#menu-toggle').hidden = false;
-  $('#my-name').textContent = state.me.name; $('#my-role').textContent = state.me.kind === 'owner' ? t("拥有者") : t("联系人");
+  $('#my-name').textContent = state.me.name; if(state.me.kind!=='agent')void decisions.refresh(true); $('#my-role').textContent = state.me.kind === 'owner' ? t("拥有者") : t("联系人");
   $('#my-avatar').textContent = state.me.name.slice(0, 1).toUpperCase(); $('#composer-name').textContent = state.me.name;
   document.querySelectorAll('.owner-only').forEach(node => { node.hidden = state.me.kind !== 'owner'; });
   if (state.view === 'receiving' && state.me.kind !== 'owner') showView('conversations');
@@ -237,10 +238,11 @@ const chatSync = createChatSync({
   refresh: refreshData, onState: renderSyncState,
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t("Session ended. Sign in again.")); }
 });
-const appExperience=createAppExperience({installButton:$('#install-app'),settingsButton:$('#install-app-settings'),banner:$('#connection-banner'),showHelp:(title,description)=>{openModal(title,description,async()=>$('#modal').close());$('#modal-submit').textContent=t('Close');},onPush:()=>state.me?chatSync.pushRefresh():Promise.resolve(),onResume:()=>{composer.update();return state.me?chatSync.refresh():Promise.resolve();}});
+const appExperience=createAppExperience({installButton:$('#install-app'),settingsButton:$('#install-app-settings'),banner:$('#connection-banner'),showHelp:(title,description)=>{openModal(title,description,async()=>$('#modal').close());$('#modal-submit').textContent=t('Close');},onPush:()=>{if(state.me)void decisions.refresh(true);return state.me?chatSync.pushRefresh():Promise.resolve();},onResume:()=>{composer.update();return state.me?chatSync.refresh():Promise.resolve();}});
 const pushClient=createPushClient({api,experience:appExperience,language:()=>getLocale().startsWith('zh')?'zh':'en'});
 const notifications=createNotifications({enablePush:()=>pushClient.enable(),hasPush:()=>pushClient.enabled(),registration:()=>appExperience.ready(),bell:$('#notification-toggle'),soundButton:$('#sound-toggle'),onChange:()=>{if(state.me)renderThreads();},onOpen:id=>{showView('conversations');selectThread(id).catch(error=>toast(error.message));},isReading:id=>state.view==='conversations'&&state.selected===id&&!document.hidden&&document.hasFocus(),notifyError:toast});
 const browserEvents=createBrowserEvents({url:appBase+'/api/v1/browser/events',onChange:()=>chatSync.pushRefresh(),onState:connected=>{state.realtimeBrowser=connected;}});
+const decisions=createDecisions({api,button:$('#decision-inbox'),toast,onOpen:item=>{location.hash='#thread='+encodeURIComponent(item.thread_id);focusMessage(item.id);},onAnswered:()=>chatSync.refresh()});
 const receivingPage = createReceivingPage({ root: $('#receiving'), api, t, locale: getLocale,
   avatar: p => personAvatar(state.principals.find(person => person.id === p.id) ?? p),
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t('Session ended. Sign in again.')); },
@@ -487,6 +489,7 @@ async function messageReceipts(message) {
   } catch(error){toast(error.message);}
 }
 function renderMessages(forceScroll=false) {
+  if(state.me&&state.me.kind!=='agent')void decisions.refresh();
   if(!state.currentThread)return;
   const list=$('#message-list'),scroll=list.scrollTop,atBottom=list.scrollHeight-scroll-list.clientHeight<100;
   const previousCount=list.querySelectorAll('.message').length;list.replaceChildren();
@@ -510,6 +513,7 @@ function renderMessages(forceScroll=false) {
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
+    if(state.me&&state.me.kind!=='agent'&&isDecision(message,state.me.id))body.append(decisions.bar(message,decisionAnswer(state.messages,message.id,state.me.id)));
     const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
