@@ -20,6 +20,11 @@ test('decisions-only devices are pushed only for decision requests',async()=>{
  assert.equal(await count(),0);assert.equal(await count({decision:true}),1);
  assert.equal(push.isDecisionRequest('text','[결정 요청] 배포할까요?'),true);assert.equal(push.isDecisionRequest('text','결정 요청 없음'),false);assert.equal(push.isDecisionRequest('json','[결정] x'),false);
  assert.equal((await api('/push/subscriptions',browser({...sub,mode:'all'}))).status,201);assert.equal(await count(),1);
+ const stored=await api('/push/subscriptions',browser({...sub,mode:'decisions'}));assert.deepEqual(await stored.json(),{ok:true,mode:'decisions'});
+ // An instance without migration 0023 keeps working and reports that every message will still be pushed.
+ await db.exec('ALTER TABLE push_subscriptions DROP COLUMN push_mode');
+ try{const legacy=await api('/push/subscriptions',browser({...sub,mode:'decisions'}));assert.equal(legacy.status,201);assert.deepEqual(await legacy.json(),{ok:true,mode:'all'});assert.equal(await count(),1);}
+ finally{await db.exec("ALTER TABLE push_subscriptions ADD COLUMN push_mode TEXT NOT NULL DEFAULT 'all'");}
  assert.equal((await api('/push/subscriptions',browser({endpoint:sub.endpoint},'DELETE'))).status,200);
 });
 test('push payloads are encrypted, target valid recipient sessions, and expired subscriptions are removed',async()=>{
