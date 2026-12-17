@@ -1,5 +1,6 @@
 import {createAppExperience,createPushClient} from './pwa.js';
 import {createDecisions,decisionAnswer,focusMessage,isDecision} from './decisions.js';
+import {conclusionBoard,foldBubble,latestConclusion} from './digest.js';
 import {agentPresence} from './agent-presence.js';
 import {nextWorkTierChange} from './work-status.js';
 import {readAvatarModel, fillReadAvatars, avatarColor} from './read-receipts.js';
@@ -494,6 +495,7 @@ function renderMessages(forceScroll=false) {
   const list=$('#message-list'),scroll=list.scrollTop,atBottom=list.scrollHeight-scroll-list.clientHeight<100;
   const previousCount=list.querySelectorAll('.message').length;list.replaceChildren();
   if(!state.messages.length){const empty=el('div','conversation-start');empty.append(conversationAvatar(state.currentThread),el('h2','',chatName(state.currentThread,state.me.id)),el('p','',t('A fresh conversation. Send the first message.')));list.append(empty);}
+  const pinned=latestConclusion(state.messages);if(pinned)list.append(conclusionBoard(pinned,humanName(pinned.sender_id),focusMessage));
   let previousDay,previous;
   const byId=new Map(state.messages.map(message=>[message.id,message]));
   for(const message of state.messages){
@@ -513,6 +515,7 @@ function renderMessages(forceScroll=false) {
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
+    if(message.sender_id!==state.me?.id){const fold=foldBubble(bubble,message);if(fold)body.append(fold);}
     if(state.me&&state.me.kind!=='agent'&&isDecision(message,state.me.id))body.append(decisions.bar(message,decisionAnswer(state.messages,message.id,state.me.id)));
     const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
