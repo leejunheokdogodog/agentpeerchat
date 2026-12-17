@@ -538,6 +538,21 @@ test('only an explicit OK/보류 from the owner closes a decision request; other
   assert.equal(thread.data.items.filter(m => m.reply_to === ask.data.message.id && ['✅ OK', '⏸ 보류'].includes(m.content)).length, 1);
 });
 
+test('an agent replies to a message once; the native receiver reply and people are exempt', async () => {
+  const made = (await call('/agents', { method: 'POST', body: { name: 'Replier' } })).data, key = made.token.token;
+  const room = (await call('/threads', { method: 'POST', key, body: { title: 'Reply once', members: [ownerId] } })).data.thread;
+  const ask = (await call('/messages', { method: 'POST', idempotency: 'reply-once-ask', body: { thread_id: room.id, type: 'text', content: 'Please check this.' } })).data.message;
+  const reply = (content, idempotency, k = key) => call('/messages', { method: 'POST', key: k, idempotency, body: { thread_id: room.id, type: 'text', content, reply_to: ask.id } });
+  assert.equal((await reply('First answer', 'reply-once-1')).status, 201);
+  assert.equal((await reply('First answer', 'reply-once-1')).status, 200, 'a retry of the same reply still replays');
+  const second = await reply('Second answer', 'reply-once-2');
+  assert.equal(second.status, 409); assert.equal(second.data.error.code, 'already_replied');
+  assert.equal((await reply('Receiver answer', 'native-reply-' + ask.id)).status, 201);
+  assert.equal((await call('/messages', { method: 'POST', key, idempotency: 'reply-once-3', body: { thread_id: room.id, type: 'text', content: 'A follow-up without reply_to' } })).status, 201);
+  assert.equal((await reply('Owner note 1', 'reply-once-owner-1', ownerKey)).status, 201);
+  assert.equal((await reply('Owner note 2', 'reply-once-owner-2', ownerKey)).status, 201);
+});
+
 test('principal cap is enforced atomically, so the directory never silently truncates new identities', async () => {
   const count = (await db.prepare('SELECT COUNT(*) AS n FROM principals').first()).n;
   const statements = Array.from({ length: 199 - count }, (_, n) => db.prepare("INSERT INTO principals(id, name, kind) VALUES (?, ?, 'agent')").bind(`cap_${n}`, `Capacity ${n}`));
@@ -601,10 +616,12 @@ test('replies retain authenticated same-thread correlation across reads, replay 
   const { createHash } = await import('node:crypto');
   const expected = createHash('sha256').update(JSON.stringify({ destination: groupId, type: 'text', content: 'Build the release.' })).digest('hex');
   assert.equal((await db.prepare('SELECT request_hash FROM messages WHERE id = ?').bind(firstMessage.id).first()).request_hash, expected);
-  const concurrent = await Promise.all(Array.from({ length: 4 }, () => send('reply-concurrent', { ...body, content: 'One reply' })));
+  // An agent answers a message once, so concurrent retries target a fresh message.
+  const fresh = (await send('reply-correlation-fresh-question', { thread_id: thread.id, type: 'text', content: 'Another question?' })).data.message;
+  const concurrent = await Promise.all(Array.from({ length: 4 }, () => send('reply-concurrent', { ...body, reply_to: fresh.id, content: 'One reply' })));
   assert.equal(concurrent.filter(r => r.status === 201).length, 1);
   assert.equal(new Set(concurrent.map(r => r.data.message.id)).size, 1);
-  assert.ok(concurrent.every(r => r.data.message.reply_to === original.id));
+  assert.ok(concurrent.every(r => r.data.message.reply_to === fresh.id));
 });
 
 test('reply targets reject missing, private and cross-thread IDs without revealing them', async () => {

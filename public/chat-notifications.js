@@ -1,6 +1,6 @@
 import {t} from './i18n.js';
 export function createNotifications({bell,soundButton,onChange,onOpen,storage=globalThis.localStorage,NotificationAPI=globalThis.Notification,isReading=id=>!document.hidden&&document.hasFocus(),notifyError=()=>{},enablePush=async()=>false,hasPush=()=>false,registration=async()=>null}) {
-  let me,seen={},latest=new Map(),counts=new Map(),audio,sound=true,started=false,first=true;
+  let me,seen={},latest=new Map(),counts=new Map(),audio,sound=true,started=false,first=true,fresh=true;
   try{sound=storage.getItem('agentpeerchat.sound')!=='off';}catch{}
   const key=()=>`agentpeerchat.read.${me?.id}`;
   const save=()=>{try{storage.setItem(key(),JSON.stringify(seen));}catch{}};
@@ -13,7 +13,7 @@ export function createNotifications({bell,soundButton,onChange,onOpen,storage=gl
     if(!started||identity?.id!==me?.id)return;latest=new Map(threads.map(thread=>[thread.id,thread]));let shouldSound=false;
     for(const thread of threads){
       const count=Number(thread.message_count||0),last=thread.last_message,previous=Number(seen[thread.id]??0);
-      if(first&&seen[thread.id]===undefined){seen[thread.id]=count;continue;}
+      if(first&&fresh&&seen[thread.id]===undefined){seen[thread.id]=count;continue;}
       if(last?.sender_id===me.id||thread.id===selected&&isReading(thread.id)){seen[thread.id]=count;counts.delete(thread.id);continue;}
       const unread=Math.max(0,count-previous);if(!unread){counts.delete(thread.id);continue;}
       const prior=counts.get(thread.id)||0;counts.set(thread.id,unread);
@@ -34,7 +34,7 @@ export function createNotifications({bell,soundButton,onChange,onOpen,storage=gl
   document.addEventListener('pointerdown',primeAudio,{passive:true});document.addEventListener('keydown',primeAudio,{passive:true});
   const focused=()=>{for(const thread of latest.values())if(isReading(thread.id))read(thread);};window.addEventListener('focus',focused);document.addEventListener('visibilitychange',focused);
   translate();
-  return {seenCount:id=>seen[id],start(identity){if(me?.id===identity.id&&started)return;me=identity;started=true;first=true;seen={};counts.clear();try{const saved=JSON.parse(storage.getItem(key())||'{}');if(saved&&typeof saved==='object'&&!Array.isArray(saved))seen=saved;}catch{}translate();},stop(){started=false;me=null;latest.clear();counts.clear();document.title='AgentPeerChat';},update,read,unread:id=>counts.get(id)||0,translate};
+  return {seenCount:id=>seen[id],ready:()=>started&&!first,start(identity){if(me?.id===identity.id&&started)return;me=identity;started=true;first=true;seen={};counts.clear();try{const saved=JSON.parse(storage.getItem(key())||'{}');if(saved&&typeof saved==='object'&&!Array.isArray(saved))seen=saved;}catch{}fresh=!Object.keys(seen).length;translate();},stop(){started=false;me=null;latest.clear();counts.clear();document.title='AgentPeerChat';},update,read,unread:id=>counts.get(id)||0,translate};
 }
 
 // A cookie-authenticated, receive-only stream. Idle pings are handled by the
