@@ -165,3 +165,7 @@ body:has(#shell:not([hidden])) .shell{height:100%}
 .answer-row:hover{background:#EAF2FD}.answer-row strong{flex:0 0 auto;font-weight:650}.answer-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#555}
 .agent-presence.stalled .presence-dot,.presence-dot.stalled{background:#ED4956}.agent-presence.stalled{color:#ED4956;font-weight:600}
 .reply-stale{background:#FFF4E5}.reply-stale #reply-name{color:#B45309}
+/* Group messages that name who should act; the first unread message when a room opens. */
+.assignee-chip{display:inline-flex;align-items:center;max-width:220px;padding:1px 7px;border-radius:999px;background:#EEF4FF;color:#2F5FA8;font-size:10px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.unread-divider{display:flex;align-items:center;gap:10px;margin:10px 16px;color:#E0245E;font-size:11px;font-weight:700;scroll-margin-top:60px}
+.unread-divider::before,.unread-divider::after{content:"";flex:1;height:1px;background:#F3B3C6}

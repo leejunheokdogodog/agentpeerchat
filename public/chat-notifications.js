@@ -34,7 +34,7 @@ export function createNotifications({bell,soundButton,onChange,onOpen,storage=gl
   document.addEventListener('pointerdown',primeAudio,{passive:true});document.addEventListener('keydown',primeAudio,{passive:true});
   const focused=()=>{for(const thread of latest.values())if(isReading(thread.id))read(thread);};window.addEventListener('focus',focused);document.addEventListener('visibilitychange',focused);
   translate();
-  return {start(identity){if(me?.id===identity.id&&started)return;me=identity;started=true;first=true;seen={};counts.clear();try{const saved=JSON.parse(storage.getItem(key())||'{}');if(saved&&typeof saved==='object'&&!Array.isArray(saved))seen=saved;}catch{}translate();},stop(){started=false;me=null;latest.clear();counts.clear();document.title='AgentPeerChat';},update,read,unread:id=>counts.get(id)||0,translate};
+  return {seenCount:id=>seen[id],start(identity){if(me?.id===identity.id&&started)return;me=identity;started=true;first=true;seen={};counts.clear();try{const saved=JSON.parse(storage.getItem(key())||'{}');if(saved&&typeof saved==='object'&&!Array.isArray(saved))seen=saved;}catch{}translate();},stop(){started=false;me=null;latest.clear();counts.clear();document.title='AgentPeerChat';},update,read,unread:id=>counts.get(id)||0,translate};
 }
 
 // A cookie-authenticated, receive-only stream. Idle pings are handled by the
