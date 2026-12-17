@@ -2,7 +2,7 @@ import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequest
 import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, browserConnect, notifyBrowsers } from './realtime';
 import { receivingStatus, agentPresence, recordInboxCheck } from './receiving';
 import { agentMailbox } from './mailbox';
-import { avatarValue } from './avatar';
+import { avatarResponse, avatarValue, isAvatarRef, withAvatarRef } from './avatar';
 import { countRequest, planOf, usageReport } from './usage';
 import { pairingPublic, pairingOwner } from './pairing';
 import { ownerLoginRedeem, ownerLoginAgent } from './owner-login';
@@ -42,7 +42,7 @@ async function threadAccess(env: Env, threadId: string, principal: Principal) {
 }
 async function threadMembers(env: Env, threadId: string) {
   return (await env.DB.prepare(`SELECT p.* FROM thread_members tm JOIN principals p ON p.id = tm.principal_id
-    WHERE tm.thread_id = ? ORDER BY p.created_at, p.id`).bind(threadId).all<Principal>()).results;
+    WHERE tm.thread_id = ? ORDER BY p.created_at, p.id`).bind(threadId).all<Principal>()).results.map(withAvatarRef);
 }
 // Direct threads store one title from the creator's perspective. Each participant reads
 // the conversation as titled with the other party, so the API rewrites the stored value
@@ -177,7 +177,14 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
 
   if (path === '/principals' && method === 'GET') {
     // Names and IDs are discoverable within the instance; message bodies remain scoped for agents.
-    return json({ items: (await env.DB.prepare('SELECT * FROM principals ORDER BY created_at, id LIMIT 200').all()).results });
+    return json({ items: (await env.DB.prepare('SELECT * FROM principals ORDER BY created_at, id LIMIT 200').all<Principal>()).results.map(withAvatarRef) });
+  }
+  const avatarPath = /^\/principals\/([^/]+)\/avatar$/.exec(path);
+  if (avatarPath && method === 'GET') {
+    const row = await env.DB.prepare('SELECT avatar FROM principals WHERE id = ?').bind(avatarPath[1]).first<{ avatar: string | null }>();
+    const response = avatarResponse(row?.avatar);
+    if (!response) fail(404, 'not_found', 'This identity has no uploaded picture.');
+    return response;
   }
   if (path === '/agents' && method === 'POST') {
     owner(p);
@@ -227,7 +234,8 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       updates.push('can_help_owner_login = ?'); values.push(0);
     }
     if (b.name !== undefined) { updates.push('name = ?'); values.push(str(b.name, 'name', 80)); }
-    if (b.avatar !== undefined) { updates.push('avatar = ?'); values.push(avatarValue(b.avatar)); }
+    // Lists carry an uploaded picture as its URL; sending that URL back keeps the picture.
+    if (b.avatar !== undefined && !isAvatarRef(target.id, b.avatar)) { updates.push('avatar = ?'); values.push(avatarValue(b.avatar)); }
     if (!updates.length) fail(400, 'invalid_field', 'Provide a name, avatar, active state, invitation, or sign-in help permission.');
     const withdrawing = b.active === false || b.can_invite_agents === false;
     const loginWithdrawing = b.active === false || b.can_help_owner_login === false;
@@ -345,7 +353,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       (SELECT json_object('type', m.type, 'content', json(m.content), 'sender_id', m.sender_id, 'created_at', m.created_at) FROM messages m WHERE m.seq = t.last_message_seq) AS last_message
       FROM threads t WHERE t.rowid > ? ${p.kind === 'agent' ? 'AND EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = t.id AND tm.principal_id = ?)' : ''}
       ORDER BY t.rowid ASC LIMIT ?`).bind(after, ...(p.kind === 'agent' ? [p.id] : []), limit + 1).all<{ cursor: number; last_message: string | null }>();
-    const items = results.slice(0, limit).map(row => { const item = { ...row, last_message: row.last_message ? JSON.parse(row.last_message) : null, participants: JSON.parse((row as unknown as { participants: string }).participants) }; return decorateThread(viewerTitle(item, item.participants, p.id) as Record<string, unknown>); });
+    const items = results.slice(0, limit).map(row => { const item = { ...row, last_message: row.last_message ? JSON.parse(row.last_message) : null, participants: (JSON.parse((row as unknown as { participants: string }).participants) as { id: string; name: string; avatar?: unknown }[]).map(withAvatarRef) }; return decorateThread(viewerTitle(item, item.participants, p.id) as Record<string, unknown>); });
     return json({ items, next_cursor: String(items.at(-1)?.cursor ?? after), has_more: results.length > limit });
   }
   match = /^\/threads\/([^/]+)\/members$/.exec(path);
@@ -399,7 +407,14 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   if (match && method === 'GET') {
     const thread = await threadAccess(env, match[1], p), { after, limit } = pagination(url);
     const members = await threadMembers(env, match[1]);
-    const page = await store.listThread(match[1], after, limit);
+    // latest=1 opens a conversation at its newest messages; before=<seq> pages further back.
+    // Both return ascending items, next_cursor for polling forward, and has_older.
+    const before = url.searchParams.get('before'), latest = url.searchParams.get('latest') === '1';
+    if (before !== null && (!/^\d+$/.test(before) || !Number.isSafeInteger(Number(before)))) fail(400, 'invalid_cursor', 'before must be a nonnegative safe integer cursor.');
+    const page = latest || before !== null
+      ? await (async () => { const window = await store.listThreadTail(match[1], before === null ? null : Number(before), limit);
+          return { items: window.items, next_cursor: String(window.items.at(-1)?.seq ?? after), has_more: false, has_older: window.has_older }; })()
+      : await store.listThread(match[1], after, limit);
     if (url.searchParams.get('receipts') === '1' && page.items.length) {
       // Every member can already read any message's receipts through
       // /messages/:id and /activity, so history carries them for all senders.

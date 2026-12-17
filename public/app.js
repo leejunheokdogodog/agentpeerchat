@@ -31,7 +31,7 @@ const time = value => new Date(value).toLocaleTimeString(getLocale(), { hour: '2
 const date = value => new Date(value).toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' });
 const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage,newerAfter:id=>{const i=state.messages.findIndex(m=>m.id===id);return i<0?0:state.messages.slice(i+1).filter(m=>m.sender_id!==state.me?.id).length;}});
 $('#jump-latest').addEventListener('click',()=>{const list=$('#message-list');list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;});
-$('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;});
+$('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;if(list.scrollTop<80&&state.hasOlder)void loadOlder();},{passive:true});
 $('#show-archived').addEventListener('change',renderThreads);
 
 function toast(message) { $('#toast').textContent = message; $('#toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { $('#toast').hidden = true; }, 4500); }
@@ -307,17 +307,41 @@ async function selectThread(threadId) {
   try{localStorage.setItem('agentpeerchat.last-thread.'+state.me.id,threadId);}catch{}
   history.replaceState(null,'',location.pathname+location.search+'#thread='+encodeURIComponent(threadId));
   state.seenAtOpen = {threadId, count: notifications.seenCount(threadId) ?? (notifications.ready() ? 0 : undefined)}; state.unread = null;
-  state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
+  state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.hasOlder = false; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
   resetRoomUploads();
   $('#observe-actions').hidden = true; $('#message-text').disabled = true; $('#send-button').disabled = true;
   $('#compose-error').textContent = '';
   $('#chat-empty').hidden = true; $('#chat-active').hidden = false; $('#chat-title').textContent = t('Loading conversation…'); $('#chat-members').textContent = ''; renderThreads(); $('#message-list').replaceChildren(el('p', 'empty-list', t('Loading messages…'))); $('#message-list').setAttribute('aria-busy', 'true');
   try { await loadMessages(true); } catch (error) { if (state.selected === threadId) { $('#message-list').replaceChildren(el('p', 'empty-list error', t('Could not load this conversation. Select it again to retry.'))); toast(error.message); } } finally { if (state.selected === threadId) $('#message-list').setAttribute('aria-busy', 'false'); }
 }
+async function latestWindow(threadId) {
+  const last = await api(`/threads/${threadId}?receipts=1&latest=1&limit=100`);
+  if (last.has_older === undefined) return allPages(`/threads/${threadId}?receipts=1`, '0');
+  return { items: last.items, next_cursor: last.next_cursor, last };
+}
+async function loadOlder() {
+  const threadId = state.selected, first = state.messages[0];
+  if (!first || !state.hasOlder || state.loadingOlder) return;
+  state.loadingOlder = true;
+  try {
+    const result = await api(`/threads/${threadId}?receipts=1&before=${first.seq}&limit=100`);
+    if (state.selected !== threadId || state.messages[0] !== first) return;
+    for (const m of result.items) if (m.receipts) rememberReceipts(m.id, m.sender_id, m.receipts);
+    const list = $('#message-list'), fromBottom = list.scrollHeight - list.scrollTop;
+    state.messages.unshift(...result.items); state.hasOlder = result.has_older === true;
+    if (state.unread?.threadId === threadId && state.unread.count) {
+      const loaded = state.messages.length, count = state.unread.count;
+      state.unread = { ...state.unread, index: Math.max(0, loaded - count), older: Math.max(0, count - loaded) };
+    }
+    renderMessages(false); list.scrollTop = list.scrollHeight - fromBottom;
+  } catch (error) { toast(error.message); } finally { state.loadingOlder = false; }
+}
 async function loadMessages(forceScroll = false) {
   const threadId = state.selected, cursor = state.cursor, me = state.me;
-  const result = await allPages(`/threads/${threadId}?receipts=1`, cursor);
+  // Opening a room reads only its newest window; older history loads on request.
+  const opening = cursor === '0', result = opening ? await latestWindow(threadId) : await allPages(`/threads/${threadId}?receipts=1`, cursor);
   if (state.me !== me || state.selected !== threadId || state.cursor !== cursor) return;
+  if (opening) state.hasOlder = result.last.has_older === true;
   $('#chat-title').textContent = chatName(result.last.thread,state.me.id);
   $('#chat-members').textContent = conversationSubtitle(result.last.thread);
   $('#chat-avatar').replaceChildren(...conversationAvatar(result.last.thread).childNodes); $('#chat-avatar').className = conversationAvatar(result.last.thread).className;
@@ -503,6 +527,7 @@ function renderMessages(forceScroll=false) {
   const list=$('#message-list'),scroll=list.scrollTop,atBottom=list.scrollHeight-scroll-list.clientHeight<100;
   const previousCount=list.querySelectorAll('.message').length;list.replaceChildren();
   if(!state.messages.length){const empty=el('div','conversation-start');empty.append(conversationAvatar(state.currentThread),el('h2','',chatName(state.currentThread,state.me.id)),el('p','',t('A fresh conversation. Send the first message.')));list.append(empty);}
+  if(state.hasOlder){const more=el('button','secondary load-older','이전 메시지 더 보기');more.type='button';more.addEventListener('click',()=>void loadOlder());list.append(more);}
   const pinned=latestConclusion(state.messages);if(pinned)list.append(conclusionBoard(pinned,humanName(pinned.sender_id),focusMessage));
   let previousDay,previous;
   const byId=new Map(state.messages.map(message=>[message.id,message]));
