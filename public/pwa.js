@@ -43,9 +43,16 @@ export function createPushClient({api,experience,language=()=> 'en',storage=glob
  // Phone notifications for every message, or only for decision requests.
  // Returns {ok,mode}: ok is false when the server did not store the requested mode.
  async setMode(next){const want=next==='decisions'?'decisions':'all',before=mode();try{storage?.setItem(MODE_KEY,want);}catch{}
+  // The device keeps two values apart: what the person chose (storage) and what the server
+  // last applied. mode in the result is always what the checkbox should show.
   if(!registered)return {ok:true,mode:want,pending:true};
-  try{await subscribe();}catch(error){try{storage?.setItem(MODE_KEY,before);}catch{}return {ok:false,mode:before,error};}
-  if(applied!==want){try{storage?.setItem(MODE_KEY,applied);}catch{}return {ok:false,mode:applied};}
+  // A failed save changes nothing: the earlier choice stays and the box shows the last value
+  // the server applied (subscribe only updates applied after the server answers).
+  try{await subscribe();}catch(error){try{storage?.setItem(MODE_KEY,before);}catch{}return {ok:false,mode:applied??before,error};}
+  // A server without push_mode applies all; the choice is kept so a later restore re-sends it
+  // and the box follows once the server is upgraded.
+  if(applied!==want)return {ok:false,mode:applied};
   return {ok:true,mode:want};},
+ applied:()=>applied,
  async stop(){active=false;registered=false;try{const registration=await experience.ready(),subscription=await registration?.pushManager?.getSubscription();if(subscription){await api('/push/subscriptions',{method:'DELETE',data:{endpoint:subscription.endpoint}});await subscription.unsubscribe();}}catch{}}};
 }
