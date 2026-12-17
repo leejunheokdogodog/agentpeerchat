@@ -28,14 +28,17 @@ export function createAppExperience({installButton,settingsButton,banner,showHel
  restoreSpot();
  viewport();translate();return {ready:()=>registration||Promise.resolve(null),translate};
 }
-export function createPushClient({api,experience,language=()=> 'en'}){
- let active=false,registered=false;
+export function createPushClient({api,experience,language=()=> 'en',storage=globalThis.localStorage}){
+ let active=false,registered=false;const MODE_KEY='agentpeerchat.pushMode';
+ const mode=()=>{try{return storage?.getItem(MODE_KEY)==='decisions'?'decisions':'all';}catch{return 'all';}};
  async function subscribe(){const registration=await experience.ready();if(!registration?.pushManager)return false;await navigator.serviceWorker.ready;
   const {public_key}=await api('/push/key');const key=Uint8Array.from(atob(public_key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
   let subscription=await registration.pushManager.getSubscription();if(subscription&&subscription.options.applicationServerKey&&Array.from(new Uint8Array(subscription.options.applicationServerKey)).join()!==Array.from(key).join()){await subscription.unsubscribe();subscription=null;}
   subscription??=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-  await api('/push/subscriptions',{method:'POST',data:{...subscription.toJSON(),language:language()}});registered=true;return true;
+  await api('/push/subscriptions',{method:'POST',data:{...subscription.toJSON(),language:language(),mode:mode()}});registered=true;return true;
  }
- return {async enable(){active=true;if(!('Notification'in globalThis)||!('PushManager'in globalThis))return false;return subscribe();},async restore(){active=true;if(globalThis.Notification?.permission==='granted')try{return await subscribe();}catch{}return false;},enabled:()=>active&&registered,
+ return {async enable(){active=true;if(!('Notification'in globalThis)||!('PushManager'in globalThis))return false;return subscribe();},async restore(){active=true;if(globalThis.Notification?.permission==='granted')try{return await subscribe();}catch{}return false;},enabled:()=>active&&registered,mode,
+ // Phone notifications for every message, or only for decision requests.
+ async setMode(next){try{storage?.setItem(MODE_KEY,next==='decisions'?'decisions':'all');}catch{}if(registered)try{await subscribe();}catch{}},
  async stop(){active=false;registered=false;try{const registration=await experience.ready(),subscription=await registration?.pushManager?.getSubscription();if(subscription){await api('/push/subscriptions',{method:'DELETE',data:{endpoint:subscription.endpoint}});await subscription.unsubscribe();}}catch{}}};
 }
