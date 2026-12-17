@@ -248,7 +248,7 @@ const pushClient=createPushClient({api,experience:appExperience,language:()=>get
   if(!result.ok)toast(result.error?'알림 설정을 저장하지 못했어요. 연결을 확인하고 다시 시도해 주세요.':'서버가 아직 이 설정을 지원하지 않아 모든 메시지 알림이 계속 와요.');else if(result.pending)toast('알림을 켜면 이 설정이 적용돼요.');else toast(want==='decisions'?'이제 결정 요청만 알려요.':'모든 메시지를 알려요.');});}
 const notifications=createNotifications({enablePush:()=>pushClient.enable(),hasPush:()=>pushClient.enabled(),registration:()=>appExperience.ready(),bell:$('#notification-toggle'),soundButton:$('#sound-toggle'),onChange:()=>{if(state.me)renderThreads();},onOpen:id=>{showView('conversations');selectThread(id).catch(error=>toast(error.message));},isReading:id=>state.view==='conversations'&&state.selected===id&&!document.hidden&&document.hasFocus(),notifyError:toast});
 const browserEvents=createBrowserEvents({url:appBase+'/api/v1/browser/events',onChange:()=>chatSync.pushRefresh(),onState:connected=>{state.realtimeBrowser=connected;}});
-const decisions=createDecisions({api,button:$('#decision-inbox'),toast,onOpen:item=>{location.hash='#thread='+encodeURIComponent(item.thread_id);focusMessage(item.id);},onAnswered:()=>chatSync.refresh()});
+const decisions=createDecisions({api,button:$('#decision-inbox'),toast,onOpen:item=>{location.hash='#thread='+encodeURIComponent(item.thread_id);void revealMessage(item.id,item.thread_id);},onAnswered:()=>chatSync.refresh()});
 const receivingPage = createReceivingPage({ root: $('#receiving'), api, t, locale: getLocale,
   avatar: p => personAvatar(state.principals.find(person => person.id === p.id) ?? p),
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t('Session ended. Sign in again.')); },
@@ -336,6 +336,17 @@ async function loadOlder() {
     renderMessages(false); list.scrollTop = list.scrollHeight - fromBottom;
   } catch (error) { toast(error.message); } finally { state.loadingOlder = false; }
 }
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Rooms open at their newest page, so a linked message may still be older than what is loaded.
+async function revealMessage(id, threadId = state.selected) {
+  for (let i = 0; i < 80 && (state.selected !== threadId || !state.messages.length); i++) await pause(150);
+  for (let i = 0; i < 200 && state.selected === threadId && state.hasOlder && !state.messages.some(m => m.id === id); i++) {
+    if (state.loadingOlder) { await pause(100); continue; }
+    const before = state.messages.length; await loadOlder();
+    if (state.messages.length === before && !state.loadingOlder) break;
+  }
+  focusMessage(id);
+}
 async function loadMessages(forceScroll = false) {
   const threadId = state.selected, cursor = state.cursor, me = state.me;
   // Opening a room reads only its newest window; older history loads on request.
@@ -412,7 +423,7 @@ async function loadActivity(threadId) {
     const card = el('div', 'activity-card');
     card.append(el('span', 'activity-time', time(item.created_at)), el('strong', '', humanName(item.sender_id)));
     const jump = el('button', 'text-button', t("查看消息"));
-    jump.addEventListener('click', () => { const message = $(`[data-message-id="${item.message_id}"]`); if (message) message.scrollIntoView({ behavior: 'smooth', block: 'center' }); });
+    jump.addEventListener('click', () => { void revealMessage(item.message_id); });
     card.append(jump); $('#activity-list').append(card);
   }
 }
@@ -528,7 +539,7 @@ function renderMessages(forceScroll=false) {
   const previousCount=list.querySelectorAll('.message').length;list.replaceChildren();
   if(!state.messages.length){const empty=el('div','conversation-start');empty.append(conversationAvatar(state.currentThread),el('h2','',chatName(state.currentThread,state.me.id)),el('p','',t('A fresh conversation. Send the first message.')));list.append(empty);}
   if(state.hasOlder){const more=el('button','secondary load-older','이전 메시지 더 보기');more.type='button';more.addEventListener('click',()=>void loadOlder());list.append(more);}
-  const pinned=latestConclusion(state.messages);if(pinned)list.append(conclusionBoard(pinned,humanName(pinned.sender_id),focusMessage));
+  const pinned=latestConclusion(state.messages);if(pinned)list.append(conclusionBoard(pinned,humanName(pinned.sender_id),revealMessage));
   let previousDay,previous;
   const byId=new Map(state.messages.map(message=>[message.id,message]));
   // Divider before the first unread message from someone else, counting only others' messages.
@@ -553,7 +564,7 @@ function renderMessages(forceScroll=false) {
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
     if(message.sender_id!==state.me?.id){const fold=foldBubble(bubble,message);if(fold)body.append(fold);}
-    {const bundle=answerBundle(answersFor(state.messages,message.id),humanName,focusMessage);if(bundle)body.append(bundle);}
+    {const bundle=answerBundle(answersFor(state.messages,message.id),humanName,revealMessage);if(bundle)body.append(bundle);}
     if(state.me?.kind==='owner'&&isDecision(message,state.me.id))body.append(decisions.bar(message,decisionAnswer(state.messages,message.id,state.me.id)));
     const footer=el('div','message-id'),receipt=el('button','receipt-button');receipt.type='button';receipt.setAttribute('aria-haspopup','dialog');receipt.addEventListener('click',()=>messageReceipts(message));paintReceipt(receipt,message.id);footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(photoContent(message)?.url||(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2)));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
