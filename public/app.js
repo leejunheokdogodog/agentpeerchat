@@ -1,6 +1,6 @@
 import {createAppExperience,createPushClient} from './pwa.js';
 import {createDecisions,decisionAnswer,focusMessage,isDecision} from './decisions.js';
-import {answerBundle,answersFor,conclusionBoard,foldBubble,latestConclusion} from './digest.js';
+import {answerBundle,answersFor,conclusionBoard,foldBubble,latestConclusion,unreadStart} from './digest.js';
 import {agentPresence,headerAgents} from './agent-presence.js';
 import {nextWorkTierChange} from './work-status.js';
 import {readAvatarModel, fillReadAvatars, avatarColor} from './read-receipts.js';
@@ -328,7 +328,7 @@ async function loadMessages(forceScroll = false) {
   updateRoomPhoto();
   $('#add-members').hidden = result.last.thread.kind === 'direct';
   // Opening a room with unread messages: remember where they start so they can be read in order.
-  if(forceScroll&&state.seenAtOpen?.threadId===threadId){const seen=state.seenAtOpen.count;state.seenAtOpen=null;const total=Number(result.last.thread.message_count||0),loaded=state.messages.length+result.items.length;state.unread=seen!==undefined&&total>seen&&total-seen<=loaded?{threadId,count:total-seen,index:loaded-(total-seen)}:null;}
+  if(forceScroll&&state.seenAtOpen?.threadId===threadId){const seen=state.seenAtOpen.count;state.seenAtOpen=null;const total=Number(result.last.thread.message_count||0),loaded=state.messages.length+result.items.length;const start=unreadStart(seen,total,loaded);state.unread=start?{threadId,...start}:null;}
   notifications.read(result.last.thread,{force:forceScroll});renderThreads();
   renderMembers();renderChatPresence();
   if (result.items.length || forceScroll) {
@@ -504,9 +504,9 @@ function renderMessages(forceScroll=false) {
   let previousDay,previous;
   const byId=new Map(state.messages.map(message=>[message.id,message]));
   // Divider before the first unread message from someone else, counting only others' messages.
-  let unread=null,unreadMark=null;if(state.unread?.threadId===state.selected){const rest=state.messages.slice(state.unread.index),offset=rest.findIndex(m=>m.sender_id!==state.me?.id);if(offset>=0)unread={index:state.unread.index+offset,count:rest.filter(m=>m.sender_id!==state.me?.id).length};}
+  let unread=null,unreadMark=null;if(state.unread?.threadId===state.selected){const rest=state.messages.slice(state.unread.index),offset=rest.findIndex(m=>m.sender_id!==state.me?.id);if(offset>=0)unread={index:state.unread.index+offset,count:rest.filter(m=>m.sender_id!==state.me?.id).length+(state.unread.older||0),older:state.unread.older||0};}
   for(const [index,message] of state.messages.entries()){
-    if(unread&&index===unread.index){unreadMark=el('div','unread-divider');unreadMark.append(el('span','',`여기부터 안 읽은 글 ${unread.count}개`));list.append(unreadMark);}
+    if(unread&&index===unread.index){unreadMark=el('div','unread-divider');unreadMark.append(el('span','',unread.older?`안 읽은 글 ${unread.count}개 · 위로 올리면 더 있어요`:`여기부터 안 읽은 글 ${unread.count}개`));list.append(unreadMark);}
     const day=new Date(message.created_at).toLocaleDateString(getLocale()),continued=day===previousDay&&previous?.sender_id===message.sender_id&&!message.reply_to&&new Date(message.created_at)-new Date(previous.created_at)<300000;
     if(day!==previousDay){const separator=el('div','date-separator');separator.append(el('span','',date(message.created_at)));list.append(separator);previousDay=day;}
     const person=state.principals.find(p=>p.id===message.sender_id),name=person?.name||message.sender_id;
