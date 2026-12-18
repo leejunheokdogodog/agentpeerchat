@@ -85,7 +85,7 @@ test('a long turn gets one receiver-written received note per room for owner mes
   return 'done';},close:async()=>{}};
  await drainNative({identity:f.identity,root:f.root,engine,busyAfter:10,busyEvery:15});
  notes=(await f.call('/inbox',f.owner.access_key)).items.filter(m=>/자동 접수/.test(m.content));
- assert.equal(notes.length,1);assert.match(notes[0].content,/다른 작업을 처리하는 중/);assert.deepEqual(notes[0].mentions,[f.owner.principal.id]);
+ assert.equal(notes.length,1);assert.match(notes[0].content,/다른 작업을 처리하는 중/);assert.match(notes[0].content,/아직 반영 전/);assert.deepEqual(notes[0].mentions,[f.owner.principal.id]);
  const later=seen.flat().filter(m=>m.content!=='long job');
  assert.ok(later.some(m=>m.content==='지금 뭐해?'&&m.interim),'the noted message is marked for the model');
  assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0,'everything is still answered and acknowledged');

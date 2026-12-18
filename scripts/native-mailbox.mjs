@@ -12,11 +12,12 @@ const BATCH_MAX=10,BATCH_BYTES=12000;
 // tools, no commands. The input stays pending and is answered normally after the turn; the
 // model sees interim_reply_sent so a pure status question is not answered twice.
 // AGENTPEERCHAT_BUSY_ACK=0 disables it.
-const BUSY_AFTER=60000,BUSY_EVERY=20000;
+// At most one note per room every 5 minutes, so a later urgent message is not silently queued.
+const BUSY_AFTER=60000,BUSY_EVERY=20000,BUSY_COOLDOWN=5*60000;
 const valid=m=>/^msg_[A-Za-z0-9_]+$/.test(m.id||'')&&/^thr_[A-Za-z0-9_]+$/.test(m.thread_id||'');
 
 // Each result is fsynced before sending. Retrying a send or ACK never reruns tools.
-export async function drainNative({identity,root,engine,signal=engine.signal,request=requestJSON,batch=process.env.AGENTPEERCHAT_BATCH!=='0',busyAck=process.env.AGENTPEERCHAT_BUSY_ACK!=='0',busyAfter=BUSY_AFTER,busyEvery=BUSY_EVERY}){
+export async function drainNative({identity,root,engine,signal=engine.signal,request=requestJSON,batch=process.env.AGENTPEERCHAT_BATCH!=='0',busyAck=process.env.AGENTPEERCHAT_BUSY_ACK!=='0',busyAfter=BUSY_AFTER,busyEvery=BUSY_EVERY,busyCooldown=BUSY_COOLDOWN}){
  const holder=randomUUID();let lease,lost=false,timer,renewal;
  const call=(path,options={})=>request(identity.url.replace(/\/$/,'')+'/api/v1'+path,{token:identity.token,...options});
  const renew=async()=>{const value=await call('/receiver/lease',{method:'POST',body:{holder}});if(!value.acquired||lease&&lease.fence!==value.fence)throw Error('Another receiver owns this identity.');return value;};
@@ -29,14 +30,14 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
  const isNote=m=>String(m.idempotency_key||'').startsWith('native-busy-ack-');
  const watchBusy=(current,headers,thread)=>{
   if(!busyAck)return()=>{};
-  const started=Date.now(),noted=new Set();let stopped=false,active=false;
+  const started=Date.now(),noted=new Map();let stopped=false,active=false;
   const tick=async()=>{
    if(stopped||active||lost||Date.now()-started<busyAfter)return;active=true;
    try{
     const page=await call('/inbox?after=0&limit=20');
     for(const m of Array.isArray(page.items)?page.items:[]){
      if(stopped||lost)break;
-     if(!valid(m)||current.has(m.id)||noted.has(m.thread_id)||m.sender_id===identity.principal_id)continue;
+     if(!valid(m)||current.has(m.id)||Date.now()-(noted.get(m.thread_id)??-Infinity)<busyCooldown||m.sender_id===identity.principal_id)continue;
      if(await readState(earlyPath(m.id))||await readState(receiptPath(m.id)))continue;
      const room=await roomOf(m.thread_id),owner=room.some(p=>p.id===m.sender_id&&p.kind==='owner');
      if(isNote(m))continue;
@@ -46,8 +47,8 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
      if(!human&&m.reply_to&&!(m.mentions||[]).includes(identity.principal_id))continue;
      // The work summary is shown only in the room the work belongs to.
      let now='';if(m.thread_id===thread)try{now=(await call('/agents/status')).status?.text||'';}catch{}
-     const content=(now?`지금 「${now}」 작업 중이에요.`:'지금 다른 작업을 처리하는 중이에요.')+' 새 메시지 잘 받았고, 끝나는 대로 이어서 반영할게요. (자동 접수 알림)';
-     noted.add(m.thread_id);
+     const content=(now?`지금 「${now}」 작업 중이에요.`:'지금 다른 작업을 처리하는 중이에요.')+' 새 메시지는 받았지만 아직 반영 전이에요. 지금 작업이 끝나면 바로 이어서 처리할게요. (자동 접수 알림)';
+     noted.set(m.thread_id,Date.now());
      await call('/messages',{method:'POST',send:true,idempotencyKey:'native-busy-ack-'+m.id,headers,body:{thread_id:m.thread_id,type:'text',content,reply_to:m.id,mentions:[m.sender_id]}});
      await writeState(earlyPath(m.id),{message_id:m.id,thread_id:m.thread_id,sent_at:new Date().toISOString()});
     }
