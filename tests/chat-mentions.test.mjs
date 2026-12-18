@@ -157,3 +157,33 @@ test('presence progress is elapsed time over the Agent\'s median real job, cappe
  assert.equal(done.progress, null);
  assert.equal(done.task, null);
 });
+
+test('an Agent reports what it is doing; presence shows it over the guess and it expires on its own', async () => {
+ const put = (body, key = a.token.token) => call('/agents/status', key, body, {method:'PUT'});
+ const item = async () => (await call('/agents/presence')).data.items.find(p => p.id === a.principal.id);
+ const before = await item();
+ assert.equal(before.task_source === 'reported', false);
+ assert.equal((await put({text:'  디자인 시안\n대조 중  ', progress:0.4, ttl_minutes:30})).status, 200);
+ let now = await item();
+ assert.equal(now.task, '디자인 시안 대조 중');
+ assert.equal(now.task_source, 'reported');
+ assert.equal(now.progress, 0.4);
+ assert.equal(now.progress_estimated, false, 'a reported number is real progress');
+ assert.ok(now.task_updated_at);
+ // Without a number the progress falls back to the estimate (none here), still marked as an estimate when present.
+ await put({text:'빌드 5 검증 중'});
+ now = await item();
+ assert.equal(now.task, '빌드 5 검증 중'); assert.equal(now.progress, null); assert.equal(now.progress_estimated, false);
+ for (const bad of [{text:''},{text:'x'.repeat(81)},{text:'ok',progress:1.5},{text:'ok',progress:'half'},{text:'ok',ttl_minutes:0},{text:'ok',ttl_minutes:241},{text:'a\u0007b'}])
+  assert.equal((await put(bad)).status, 400, JSON.stringify(bad));
+ assert.equal((await put({text:'owner cannot'}, owner)).status, 403);
+ // b's report never shows up as a's task.
+ await put({text:'몽피 작업'}, b.token.token);
+ assert.equal((await item()).task, '빌드 5 검증 중');
+ // Expired reports disappear.
+ await db.prepare('UPDATE agent_status SET expires_at = ? WHERE principal_id = ?').bind(new Date(Date.now() - 1000).toISOString(), a.principal.id).run();
+ assert.notEqual((await item()).task_source, 'reported');
+ await put({text:'다시 작업'});
+ assert.equal((await call('/agents/status', a.token.token, undefined, {method:'DELETE'})).status, 200);
+ assert.notEqual((await item()).task_source, 'reported');
+});
