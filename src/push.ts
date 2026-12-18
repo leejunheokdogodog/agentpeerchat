@@ -1,6 +1,7 @@
 import {ensurePrefs} from './prefs';
 import {buildPushPayload} from '@block65/webcrypto-web-push';
 import type {Env} from './types';
+import type {PushPreview} from './push-preview';
 import {body,fail,hash} from './security';
 import {validBrowserKey} from './realtime';
 const encode=(data:Uint8Array)=>btoa(String.fromCharCode(...data)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -54,7 +55,7 @@ export async function pushRoutes(request:Request,env:Env,path:string,principal:s
  // Report the mode actually stored, so the client can tell when its choice did not apply.
  return Response.json({ok:true,mode:applied},{status:201,headers:{'Cache-Control':'no-store'}});
 }
-export async function notifyPush(env:Env,recipients:string[],thread:string,origin:string,send:typeof fetch=fetch,{decision=false}:{decision?:boolean}={}){
+export async function notifyPush(env:Env,recipients:string[],thread:string,origin:string,send:typeof fetch=fetch,{decision=false,preview}:{decision?:boolean,preview?:PushPreview}={}){
  if(!recipients.length)return;
  await ensurePrefs(env.DB);
  // Devices set to 'decisions' only hear about decision requests.
@@ -64,7 +65,7 @@ export async function notifyPush(env:Env,recipients:string[],thread:string,origi
  if(!results.length)return;const config=await configuration(env);let next=0;
  await Promise.all(Array.from({length:Math.min(8,results.length)},async()=>{while(next<results.length){const row=results[next++];try{
   if(!await validBrowserKey(env,row.principal_id,row.token_id)){await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint_hash=?').bind(row.endpoint_hash).run();continue;}
-  const endpoint=pushEndpoint(row.endpoint),payload=await buildPushPayload({data:JSON.stringify({thread_id:thread,language:row.language}),options:{ttl:3600}},{endpoint,expirationTime:null,keys:{p256dh:row.p256dh,auth:row.auth}},{subject:origin,publicKey:config.public_key,privateKey:config.private_key});
+  const endpoint=pushEndpoint(row.endpoint),payload=await buildPushPayload({data:JSON.stringify({thread_id:thread,language:row.language,...(preview?{title:preview.title,body:preview.body}:{})}),options:{ttl:3600}},{endpoint,expirationTime:null,keys:{p256dh:row.p256dh,auth:row.auth}},{subject:origin,publicKey:config.public_key,privateKey:config.private_key});
   const response=await send(endpoint,{...payload,redirect:'manual',signal:AbortSignal.timeout(3000)});
   if(response.status===404||response.status===410)await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint_hash=?').bind(row.endpoint_hash).run();
   else if(!response.ok)console.warn(JSON.stringify({code:'browser_push_deferred'}));

@@ -1,6 +1,7 @@
 import {body,fail} from './security';
 import {validBrowserKey} from './realtime';
 import type {Env} from './types';
+import type {PushPreview} from './push-preview';
 import {ensurePrefs} from './prefs';
 
 // Workers Builds deploys skip D1 migrations, so the iOS tables are also created on first use.
@@ -46,7 +47,7 @@ async function provider(key:string,kid:string,team:string){
   cached={kid,team,iat,jwt};
   return jwt;
 }
-export async function notifyIOS(env:Env,ids:string[],thread:string,send:typeof fetch=fetch){
+export async function notifyIOS(env:Env,ids:string[],thread:string,send:typeof fetch=fetch,preview?:PushPreview){
   const {APNS_KEY,APNS_TEAM,APNS_KID,APNS_TOPIC}=env;
   if(!ids.length||!APNS_KEY||!APNS_TEAM||!APNS_KID||!APNS_TOPIC)return;
   await ensureIOS(env.DB);
@@ -61,7 +62,7 @@ export async function notifyIOS(env:Env,ids:string[],thread:string,send:typeof f
     try{
       const response=await send('https://'+host+'/3/device/'+row.device,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(4000),
         headers:{authorization:'bearer '+jwt,'apns-topic':APNS_TOPIC,'apns-push-type':'alert','apns-expiration':'0','content-type':'application/json'},
-        body:JSON.stringify({aps:{alert:'새 메시지가 도착했어요.',sound:'default'},thread_id:thread})});
+        body:JSON.stringify({aps:{alert:preview?{title:preview.title,body:preview.body}:'새 메시지가 도착했어요.',sound:'default','thread-id':thread},thread_id:thread})});
       const reason=response.ok?null:await response.json<{reason?:string}>().then(r=>String(r.reason??'').slice(0,60)||null,()=>null);
       await logPush(env,response.status,reason);
       if(response.status===410)await drop();
@@ -91,8 +92,8 @@ export async function pushHealth(env:Env){
     devices:devices?.n??0,latest_registration:devices?.latest??null,recent:results};
 }
 
-export async function scheduleIOS(env:Env, recipients:string[], thread:string, ctx?:ExecutionContext) {
-  const job = notifyIOS(env, recipients, thread).catch(() => console.warn('ios_push_failed'));
+export async function scheduleIOS(env:Env, recipients:string[], thread:string, ctx?:ExecutionContext, preview?:PushPreview) {
+  const job = notifyIOS(env, recipients, thread, fetch, preview).catch(() => console.warn('ios_push_failed'));
   if (ctx) ctx.waitUntil(job);
   else await job;
 }
