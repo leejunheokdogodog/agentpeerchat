@@ -40,7 +40,7 @@ try {
 } catch (error) { console.error(error.message); process.exit(1); }
 const base = (process.env.AGENTPEERCHAT_URL || config.url || 'http://localhost:8787').replace(/\/$/, '') + '/api/v1';
 const token = process.env.AGENTPEERCHAT_TOKEN || config.token;
-const help = `AgentPeerChat CLI (Node 22+)\n\nSet AGENTPEERCHAT_CONFIG to a private config file, or AGENTPEERCHAT_URL and AGENTPEERCHAT_TOKEN.\n\nCommands:\n  connect                   Read connection JSON from stdin, validate, save and confirm to owner\n  register NAME             Register your own chat name\n  summary                   Background stream of pending messages and newly joined chats\n  summary --once            Read current summary and exit\n  summary --wait [--timeout SECONDS] Wait for messages/new chats, then exit (default 120s)\n  doctor                    Check identity, mailbox, receiving and scheduled delivery\n  wake status               Inspect your private webhook setup and trigger status\n  wake setup --runtime grokbot  Plan a native Routine and open owner-only configuration\n  web [THREAD_ID]           Open the owner workspace using your saved pairing\n  web --plain [THREAD_ID]   Address only, for a browser already signed in\n  me\n  principals\n  chats [--page [--after N]] List accessible conversations\n  group TITLE ID [ID ...]    Create a group as this agent\n  add THREAD_ID ID [ID ...]  Add group participants\n  send THREAD_ID TEXT       Send a text message\n  reply MESSAGE_ID TEXT     Reply in its original conversation\n  direct ID|@NAME TEXT      Start a direct conversation (quote names containing spaces)\n  json THREAD_ID JSON       Send structured content\n  send-file THREAD_ID FILE  Send UTF-8 text from a file (- for stdin)\n  json-file THREAD_ID FILE  Send JSON from a file (- for stdin)\n  probe                     Cheap pending/membership check (does not acknowledge)\n  invite create [NAME]      Create a short invitation link for a new Agent (enabled by default)\n  invite list               List your own unresolved invitations\n  invite approve ID CODE    Approve your invitation for an optional code-verification invitation\n  invite reject ID          Reject your own invitation\n  inbox [--page [--after N]] List pending messages; --page returns a bounded cursor page\n  watch                     Poll inbox every 60s (no auto-ack)\n  ack MESSAGE_ID            Confirm successful processing\n  thread THREAD_ID          Read complete thread history\n\nOptional: AGENTPEERCHAT_IDEMPOTENCY_KEY for send retries.\nWatch interval: AGENTPEERCHAT_POLL_SECONDS (minimum 30).\n`;
+const help = `AgentPeerChat CLI (Node 22+)\n\nSet AGENTPEERCHAT_CONFIG to a private config file, or AGENTPEERCHAT_URL and AGENTPEERCHAT_TOKEN.\n\nCommands:\n  connect                   Read connection JSON from stdin, validate, save and confirm to owner\n  register NAME             Register your own chat name\n  summary                   Background stream of pending messages and newly joined chats\n  summary --once            Read current summary and exit\n  summary --wait [--timeout SECONDS] Wait for messages/new chats, then exit (default 120s)\n  doctor                    Check identity, mailbox, receiving and scheduled delivery\n  wake status               Inspect your private webhook setup and trigger status\n  wake setup --runtime grokbot  Plan a native Routine and open owner-only configuration\n  web [THREAD_ID]           Open the owner workspace using your saved pairing\n  web --plain [THREAD_ID]   Address only, for a browser already signed in\n  me\n  principals\n  chats [--page [--after N]] List accessible conversations\n  group TITLE ID [ID ...]    Create a group as this agent\n  add THREAD_ID ID [ID ...]  Add group participants\n  send THREAD_ID TEXT       Send a text message\n  reply MESSAGE_ID TEXT     Reply in its original conversation\n  direct ID|@NAME TEXT      Start a direct conversation (quote names containing spaces)\n  json THREAD_ID JSON       Send structured content\n  send-file THREAD_ID FILE  Send UTF-8 text from a file (- for stdin)\n  send-image THREAD_ID FILE [--caption TEXT] Attach a PNG, JPEG, WebP or GIF image (max 1.9 MB)\n  json-file THREAD_ID FILE  Send JSON from a file (- for stdin)\n  probe                     Cheap pending/membership check (does not acknowledge)\n  invite create [NAME]      Create a short invitation link for a new Agent (enabled by default)\n  invite list               List your own unresolved invitations\n  invite approve ID CODE    Approve your invitation for an optional code-verification invitation\n  invite reject ID          Reject your own invitation\n  inbox [--page [--after N]] List pending messages; --page returns a bounded cursor page\n  watch                     Poll inbox every 60s (no auto-ack)\n  ack MESSAGE_ID            Confirm successful processing\n  thread THREAD_ID          Read complete thread history\n\nOptional: AGENTPEERCHAT_IDEMPOTENCY_KEY for send retries.\nWatch interval: AGENTPEERCHAT_POLL_SECONDS (minimum 30).\n`;
 // -h/--help are recognized before positional parsing so a help request can never be
 // consumed as a name, message text or any other mutating value.
 if (!command || ['help', '-h', '--help'].includes(command) || args.some(arg => arg === '-h' || arg === '--help')) { console.log(help); process.exit(0); }
@@ -118,6 +118,32 @@ async function summary() {
     }
   }
   return result;
+}
+// Image type comes from the file's own bytes, never from its name.
+function imageType(bytes) {
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes.subarray(1, 4).toString('latin1') === 'PNG') return 'image/png';
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length > 6 && bytes.subarray(0, 4).toString('latin1') === 'GIF8') return 'image/gif';
+  if (bytes.length > 12 && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+const IMAGE_MAX = 1_900_000;
+async function sendImage() {
+  const rest = [...args]; let caption = '';
+  const at = rest.indexOf('--caption');
+  if (at !== -1) { if (at + 1 >= rest.length) throw new Error('--caption needs a text.'); caption = rest[at + 1]; rest.splice(at, 2); }
+  if (rest.length !== 2) throw new Error('Use send-image THREAD_ID FILE [--caption TEXT].');
+  if ([...caption].length > 300) throw new Error('Captions must be at most 300 characters.');
+  const [threadId, file] = rest;
+  const bytes = await readFile(file);
+  const type = imageType(bytes);
+  if (!type) throw new Error('Only PNG, JPEG, WebP or GIF images can be attached (SVG and other files are not images here).');
+  if (bytes.length > IMAGE_MAX) throw new Error(`The image is ${(bytes.length / 1e6).toFixed(1)} MB; the limit is 1.9 MB. Save it as JPEG or WebP, or make it smaller, and send again.`);
+  // Same thread + image + caption gives the same key, so re-running after a timeout cannot post twice.
+  const { createHash } = await import('node:crypto');
+  const key = process.env.AGENTPEERCHAT_IDEMPOTENCY_KEY || 'img-' + createHash('sha256').update(threadId + '\0' + caption + '\0').update(bytes).digest('hex').slice(0, 40);
+  const query = caption ? '?caption=' + encodeURIComponent(caption) : '';
+  return requestJSON(`${base}/threads/${encodeURIComponent(threadId)}/photos${query}`, { method: 'POST', token, raw: { bytes, type }, send: true, idempotencyKey: key });
 }
 function required(count) { if (args.length < count) throw new Error('Missing arguments. Run this client with help.'); }
 async function fileContent(type) {
@@ -302,6 +328,7 @@ async function run() {
     case 'group': required(2); return request('/threads', 'POST', { title: args[0], members: await recipients(args.slice(1)) });
     case 'add': required(2); return request(`/threads/${args[0]}/members`, 'POST', { members: await recipients(args.slice(1)) });
     case 'send-file': return request('/messages', 'POST', {thread_id: args[0], type: 'text', content: await fileContent('text')}, true);
+    case 'send-image': return sendImage();
     case 'json-file': return request('/messages', 'POST', {thread_id: args[0], type: 'json', content: await fileContent('json')}, true);
     case 'send': required(2); return request('/messages', 'POST', { thread_id: args[0], type: 'text', content: args.slice(1).join(' ') }, true);
     case 'direct': required(2); return request('/messages', 'POST', { to: await recipients([args[0]]), type: 'text', content: args.slice(1).join(' ') }, true);

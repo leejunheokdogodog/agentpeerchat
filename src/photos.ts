@@ -8,7 +8,8 @@ import { notifyPush } from './push';
 import { enqueueWakeWebhooks } from './wake-webhook';
 import { checkReceiverFence, directHints } from './receiver';
 
-const MAX_BYTES = 1_000_000;
+// D1 stores media in one row (2 MB row limit), so stay just below it.
+const MAX_BYTES = 1_900_000;
 const PHOTO_NOTE = 'A photo was sent. Fetch the url with your access key.';
 const FILE_NOTE = 'A file was sent. Fetch the url with your access key.';
 const SAFE_IMAGE = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
@@ -42,7 +43,7 @@ function sniff(bytes: Uint8Array): string | null {
 async function readImage(request: Request) {
   const declared = (request.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
   if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(declared)) fail(415, 'content_type', 'Use a JPEG, PNG, WebP, or GIF photo.');
-  if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Photos must be 1 MB or smaller.');
+  if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Photos must be 1.9 MB or smaller.');
   const reader = request.body?.getReader();
   if (!reader) fail(400, 'invalid_image', 'Choose a photo.');
   const chunks: Uint8Array[] = [];
@@ -51,7 +52,7 @@ async function readImage(request: Request) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_BYTES) { await reader.cancel(); fail(413, 'body_too_large', 'Photos must be 1 MB or smaller.'); }
+    if (size > MAX_BYTES) { await reader.cancel(); fail(413, 'body_too_large', 'Photos must be 1.9 MB or smaller.'); }
     chunks.push(value);
   }
   const bytes = new Uint8Array(size);
@@ -135,7 +136,7 @@ function isAudio(bytes: Uint8Array, type: string) {
   return false;
 }
 async function readBounded(request: Request) {
-  if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Files must be 1 MB or smaller.');
+  if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Files must be 1.9 MB or smaller.');
   const reader = request.body?.getReader();
   if (!reader) fail(400, 'invalid_file', 'Choose a file.');
   const chunks: Uint8Array[] = [];
@@ -144,7 +145,7 @@ async function readBounded(request: Request) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_BYTES) { await reader.cancel(); fail(413, 'body_too_large', 'Files must be 1 MB or smaller.'); }
+    if (size > MAX_BYTES) { await reader.cancel(); fail(413, 'body_too_large', 'Files must be 1.9 MB or smaller.'); }
     chunks.push(value);
   }
   if (!size) fail(400, 'invalid_file', 'Choose a file.');

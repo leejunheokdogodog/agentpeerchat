@@ -5,13 +5,14 @@ import {deliverDirect} from './direct-delivery.mjs';
 const transient = new Set([408, 429, 500, 502, 503, 504]);
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-export async function requestJSON(url, {method = 'GET', token, body, send = false, idempotencyKey, headers: extraHeaders = {}, signal} = {}, {
+export async function requestJSON(url, {method = 'GET', token, body, raw, send = false, idempotencyKey, headers: extraHeaders = {}, signal} = {}, {
   fetchImpl = fetch, wait = sleep, now = Date.now, random = Math.random
 } = {}) {
-  const encoded = body === undefined ? undefined : JSON.stringify(body);
-  if (encoded !== undefined && Buffer.byteLength(encoded, 'utf8') > 65536) throw new Error('Serialized request must fit in 64 KiB.');
+  // raw = {bytes, type}: a binary upload such as a photo; JSON bodies keep the 64 KiB bound.
+  const encoded = raw ? raw.bytes : body === undefined ? undefined : JSON.stringify(body);
+  if (!raw && encoded !== undefined && Buffer.byteLength(encoded, 'utf8') > 65536) throw new Error('Serialized request must fit in 64 KiB.');
   const headers = {...extraHeaders, Authorization: `Bearer ${token}`,
-    ...(encoded === undefined ? {} : {'Content-Type': 'application/json'}),
+    ...(encoded === undefined ? {} : {'Content-Type': raw ? raw.type : 'application/json'}),
     ...(send ? {'Idempotency-Key': idempotencyKey ?? randomUUID()} : {})};
   const pathname = new URL(url).pathname;
   const ackPost = method === 'POST' && /\/messages\/[^/]+\/ack$/.test(pathname);
