@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {generateKeyPairSync,verify} from 'node:crypto';
+const {outputFiles}=await build({entryPoints:['src/apns.ts'],bundle:true,write:false,format:'esm'});
+const {notifyIOS}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+test('APNs signs alerts, excludes message content, removes invalid and expired sessions',async()=>{
+ const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ const device='ab'.repeat(32);
+ let active=true,drops=0,calls=0;
+ const env={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'fake',APNS_TEAM:'test',APNS_TOPIC:'test.app',APNS_SANDBOX:'1',
+ DB:{batch:async()=>[],prepare(sql){return {bind(){return this},first:async()=>active,all:async()=>({results:[{device,principal_id:'owner',token_id:'test',updated_at:'time'}]}),run(){assert.match(sql,/DELETE FROM ios_devices/);drops++}}}}};
+ const mock=async(url,options)=>{
+   assert.equal(url,'https://api.sandbox.push.apple.com/3/device/'+device);
+   assert.equal(options.headers['apns-topic'],'test.app');
+   const [header,payload,sig]=options.headers.authorization.slice(7).split('.');
+   assert.equal(JSON.parse(Buffer.from(payload,'base64url')).iss,'test');
+   assert.ok(verify('sha256',Buffer.from(header+'.'+payload),{key:publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(sig,'base64url')));
+   assert.deepEqual(JSON.parse(options.body),{aps:{alert:'새 메시지가 도착했어요.',sound:'default'},thread_id:'room'});
+   calls++;
+   return new Response(null,{status:410});
+ };
+ await notifyIOS(env,['owner'],'room',mock);
+ assert.equal(calls,1);assert.equal(drops,1);
+ active=false;
+ await notifyIOS(env,['owner'],'room',mock);
+ assert.equal(calls,1);assert.equal(drops,2);
+});
+
+test('text, photo and voice each schedule one alert for the other member across retries',async()=>{
+ const {SQLiteDatabase}=await import('../server/sqlite.mjs');
+ const {readFile,readdir}=await import('node:fs/promises');
+ const {outputFiles}=await build({entryPoints:['src/index.ts'],bundle:true,write:false,format:'esm',
+   plugins:[{name:'capture-alerts',setup(b){
+     b.onLoad({filter:/\/apns\.ts$/},()=>({contents:'export function iosDevice(){}; export async function ensureIOS(){}; export function scheduleIOS(env,ids,thread){env.alerts.push({ids,thread})}'}));
+   }}]});
+ const worker=(await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'))).default;
+ const db=new SQLiteDatabase(':memory:');
+ const env={DB:db,SETUP_SECRET:'local-test-setup-secret-32-bytes-long',alerts:[]};
+ try {
+  for(const file of (await readdir('migrations')).filter(f=>f.endsWith('.sql')).sort())
+    await db.exec((await readFile('migrations/'+file,'utf8')).replaceAll('\n',' '));
+  async function post(path,body,key,id=crypto.randomUUID(),mime='application/json',expected=201){
+    const res=await worker.fetch(new Request('https://agentpeerchat.test/api/v1/'+path,{method:'POST',
+      headers:{'content-type':mime,'idempotency-key':id,...(key?{authorization:'Bearer '+key}:{})},
+      body:mime==='application/json'?JSON.stringify(body):body}),env);
+    assert.equal(res.status,expected,path);
+    return res.json();
+  }
+  const owner=await post('setup',{name:'Owner',setup_secret:env.SETUP_SECRET});
+  const agent=await post('agents',{name:'Sender'},owner.access_key);
+  const key=agent.token.token;
+  const thread=(await post('threads',{title:'Test',members:[owner.principal.id]},key)).thread.id;
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1AAAAABJRU5ErkJggg==','base64');
+  for(const [path,body,mime] of [
+    ['messages',{thread_id:thread,type:'text',content:'hello'},'application/json'],
+    ['threads/'+thread+'/photos',png,'image/png'],
+    ['threads/'+thread+'/files?name=voice.m4a',Buffer.from('mock audio'),'audio/mp4']
+  ]){
+    const id=crypto.randomUUID();
+    for(const status of [201,200]) await post(path,body,key,id,mime,status);
+  }
+  assert.deepEqual(env.alerts,Array(3).fill({ids:[owner.principal.id],thread}));
+ } finally {db.close()}
+});
+
+test('a muted room skips the device but another room still alerts', async()=>{
+  const {SQLiteDatabase}=await import('../server/sqlite.mjs');
+  const db=new SQLiteDatabase(':memory:');
+  try {
+    await db.exec("CREATE TABLE ios_devices(device TEXT,principal_id TEXT,token_id TEXT,updated_at TEXT); CREATE TABLE ios_muted_threads(principal_id TEXT,thread_id TEXT); INSERT INTO ios_devices VALUES('abc','me','t','now'); INSERT INTO ios_muted_threads VALUES('me','quiet');");
+    const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+    const env={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'mute',APNS_TEAM:'test',APNS_TOPIC:'test.app',
+      DB:{batch:async(list)=>{for(const s of list)await s.run();return []},prepare(sql){return sql.includes('FROM tokens') ? {bind(){return this},first:async()=>true} : db.prepare(sql)}}};
+    const hits=[];
+    const send=async(url,options)=>{hits.push(JSON.parse(options.body).thread_id);return new Response(null,{status:200})};
+    await notifyIOS(env,['me'],'quiet',send);
+    await notifyIOS(env,['me'],'other',send);
+    assert.deepEqual(hits,['other']);
+  } finally {db.close()}
+});

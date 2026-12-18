@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS ios_sidebar (
+  principal_id TEXT PRIMARY KEY REFERENCES principals(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL DEFAULT 0,
+  items TEXT NOT NULL DEFAULT '[]'
+);
