@@ -681,7 +681,7 @@ export default {
         response = await api(request, env, url, ctx);
       }
       else if (url.pathname.startsWith('/api/')) response = json({ error: { code: 'not_found', message: 'Use /api/v1.', request_id: requestId } }, 404);
-      else response = (url.pathname.startsWith('/pages/') ? await pageSite(request, env, url.pathname, () => authenticate(request, env).then(i => i.principal, () => null)) : null) ?? await env.ASSETS.fetch(request);
+      else response = (url.pathname.startsWith('/pages/') || /^\/ideas\/?$/.test(url.pathname) ? await pageSite(request, env, url.pathname, () => authenticate(request, env).then(i => i.principal, () => null)) : null) ?? await env.ASSETS.fetch(request);
     } catch (error) {
       if (error instanceof AlreadyReplied) response = json({ error: { code: 'already_replied', message: 'You already replied to this message. Send a new message without reply_to to add more.', request_id: requestId } }, 409);
       else if (error instanceof IdempotencyConflict) response = json({ error: { code: 'idempotency_conflict', message: 'This key was used for a different request.', request_id: requestId } }, 409);

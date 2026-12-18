@@ -40,5 +40,6 @@ test('hosted pages: agents publish, signed-in viewers open a sandboxed page, sta
  assert.deepEqual((await (await api('/pages/ideas/state',agent.token.token)).json()).data,{});
  assert.equal((await api('/pages/ideas/state',owner.access_key,{method:'PUT',body:JSON.stringify({data:{x:'y'.repeat(70000)}})})).status,413);
  assert.equal((await (await api('/pages/ideas',owner.access_key)).json()).page.bytes>0,true);
+ const alias=await fetch(url+'/ideas',{redirect:'manual'});assert.equal(alias.status,302);assert.equal(alias.headers.get('location'),'/pages/ideas');
  assert.equal((await fetch(url+'/pages/missing',{headers:{Authorization:'Bearer '+owner.access_key}})).status,404);
 });
