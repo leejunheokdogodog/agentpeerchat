@@ -9,7 +9,7 @@ test('APNs signs alerts, excludes message content, removes invalid and expired s
  const device='ab'.repeat(32);
  let active=true,drops=0,calls=0;
  const env={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'fake',APNS_TEAM:'test',APNS_TOPIC:'test.app',APNS_SANDBOX:'1',
- DB:{batch:async()=>[],prepare(sql){return {bind(){return this},first:async()=>active,all:async()=>({results:[{device,principal_id:'owner',token_id:'test',updated_at:'time'}]}),run(){assert.match(sql,/DELETE FROM ios_devices/);drops++}}}}};
+ DB:{batch:async()=>[],prepare(sql){return {bind(){return this},first:async()=>active,all:async()=>({results:[{device,principal_id:'owner',token_id:'test',updated_at:'time'}]}),run(){if(/^CREATE/.test(sql))return;assert.match(sql,/DELETE FROM ios_devices/);drops++}}}}};
  const mock=async(url,options)=>{
    assert.equal(url,'https://api.sandbox.push.apple.com/3/device/'+device);
    assert.equal(options.headers['apns-topic'],'test.app');
@@ -68,7 +68,7 @@ test('a muted room skips the device but another room still alerts', async()=>{
   const {SQLiteDatabase}=await import('../server/sqlite.mjs');
   const db=new SQLiteDatabase(':memory:');
   try {
-    await db.exec("CREATE TABLE ios_devices(device TEXT,principal_id TEXT,token_id TEXT,updated_at TEXT); CREATE TABLE ios_muted_threads(principal_id TEXT,thread_id TEXT); INSERT INTO ios_devices VALUES('abc','me','t','now'); INSERT INTO ios_muted_threads VALUES('me','quiet');");
+    await db.exec("CREATE TABLE ios_devices(device TEXT,principal_id TEXT,token_id TEXT,updated_at TEXT); CREATE TABLE thread_prefs(principal_id TEXT,thread_id TEXT,muted INTEGER); INSERT INTO ios_devices VALUES('abc','me','t','now'); INSERT INTO thread_prefs VALUES('me','quiet',1),('me','other',0);");
     const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
     const env={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'mute',APNS_TEAM:'test',APNS_TOPIC:'test.app',
       DB:{batch:async(list)=>{for(const s of list)await s.run();return []},prepare(sql){return sql.includes('FROM tokens') ? {bind(){return this},first:async()=>true} : db.prepare(sql)}}};

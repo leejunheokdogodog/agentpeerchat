@@ -20,6 +20,9 @@ test('decisions-only devices are pushed only for decision requests',async()=>{
  assert.equal(await count(),0);assert.equal(await count({decision:true}),1);
  assert.equal(push.isDecisionRequest('text','[결정 요청] 배포할까요?'),true);assert.equal(push.isDecisionRequest('text','결정 요청 없음'),false);assert.equal(push.isDecisionRequest('json','[결정] x'),false);
  assert.equal((await api('/push/subscriptions',browser({...sub,mode:'all'}))).status,201);assert.equal(await count(),1);
+ // A room the person muted sends no push to any of their devices; unmuting brings it back.
+ await db.exec('PRAGMA foreign_keys=OFF');await db.prepare("INSERT INTO thread_prefs(principal_id,thread_id,muted,updated_at) VALUES(?,'thr_private',1,'now')").bind(identity.id).run();assert.equal(await count(),0);assert.equal(await count({decision:true}),0);
+ await db.prepare("UPDATE thread_prefs SET muted=0 WHERE principal_id=?").bind(identity.id).run();await db.exec('PRAGMA foreign_keys=ON');assert.equal(await count(),1);
  const stored=await api('/push/subscriptions',browser({...sub,mode:'decisions'}));assert.deepEqual(await stored.json(),{ok:true,mode:'decisions'});
  // An instance without migration 0023 keeps working and reports that every message will still be pushed.
  await db.exec('ALTER TABLE push_subscriptions DROP COLUMN push_mode');

@@ -1,5 +1,6 @@
 import { sidebar } from './sidebar';
 import {iosDevice,scheduleIOS,ensureIOS} from './apns';
+import { ensurePrefs } from './prefs';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
 import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, browserConnect, notifyBrowsers } from './realtime';
 import { receivingStatus, agentPresence, recordInboxCheck } from './receiving';
@@ -117,21 +118,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const identity = await authenticate(request, env), p = identity.principal;
   if (path.startsWith('/push/')) {
     if(identity.tokenKind!=='session'||p.kind==='agent')fail(403,'browser_session_required','Use your signed-in browser.');
-    if (path === '/push/ios/mute' || path === '/push/ios') await ensureIOS(env.DB);
-    if (path === '/push/ios/mute') {
-      if (request.method === 'GET') {
-        const {results}=await env.DB.prepare('SELECT thread_id FROM ios_muted_threads WHERE principal_id=?').bind(p.id).all<{thread_id:string}>();
-        return json({items:results.map(row=>row.thread_id)},200,{'Cache-Control':'no-store'});
-      }
-      if (request.method !== 'PUT') fail(405,'method','Use GET or PUT.');
-      const {thread_id,muted}=await body(request);
-      if (typeof thread_id !== 'string' || (muted !== '0' && muted !== '1')) fail(400,'invalid_mute','Invalid mute setting.');
-      await threadAccess(env,thread_id,p);
-      const sql=muted==='1' ? 'INSERT OR IGNORE INTO ios_muted_threads(principal_id,thread_id) VALUES (?,?)' :
-        'DELETE FROM ios_muted_threads WHERE principal_id=? AND thread_id=?';
-      await env.DB.prepare(sql).bind(p.id,thread_id).run();
-      return json({ok:true});
-    }
+    if (path==="/push/ios") await ensureIOS(env.DB);
     if (path==="/push/ios") return iosDevice(request,env,p.id,identity.tokenId);
     return pushRoutes(request,env,path,p.id,identity.tokenId);
   }
@@ -696,14 +683,6 @@ export default {
   }
 } satisfies ExportedHandler<Env>;
 
-// Automatic deploys don't run D1 migrations, so the table is also created on first use (same SQL as migration 0025).
-let prefsReady: D1Database | null = null;
-async function ensurePrefs(db: D1Database) {
-  if (prefsReady === db) return;
-  await db.prepare(`CREATE TABLE IF NOT EXISTS thread_prefs (principal_id TEXT NOT NULL REFERENCES principals(id), thread_id TEXT NOT NULL REFERENCES threads(id),
-    pinned_at TEXT, muted INTEGER NOT NULL DEFAULT 0, archived_at TEXT, read_seq INTEGER, updated_at TEXT NOT NULL, PRIMARY KEY (principal_id, thread_id))`).run();
-  prefsReady = db;
-}
 type PrefColumns = { pref_pinned_at: string | null; pref_muted: number | null; pref_archived_at: string | null; pref_read_seq: number | null };
 const tri = (value: boolean | undefined) => value === undefined ? null : value ? 1 : 0;
 function prefsOf(row: PrefColumns) {

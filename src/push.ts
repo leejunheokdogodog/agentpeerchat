@@ -1,3 +1,4 @@
+import {ensurePrefs} from './prefs';
 import {buildPushPayload} from '@block65/webcrypto-web-push';
 import type {Env} from './types';
 import {body,fail,hash} from './security';
@@ -55,9 +56,10 @@ export async function pushRoutes(request:Request,env:Env,path:string,principal:s
 }
 export async function notifyPush(env:Env,recipients:string[],thread:string,origin:string,send:typeof fetch=fetch,{decision=false}:{decision?:boolean}={}){
  if(!recipients.length)return;
+ await ensurePrefs(env.DB);
  // Devices set to 'decisions' only hear about decision requests.
  const select=(withMode:boolean)=>env.DB.prepare(`SELECT s.* FROM push_subscriptions s JOIN tokens t ON t.id=s.token_id JOIN principals p ON p.id=s.principal_id
- WHERE s.principal_id IN (${recipients.map(()=>'?').join(',')}) AND p.active=1 AND p.kind IN ('owner','human') AND t.revoked_at IS NULL${withMode&&!decision?" AND s.push_mode<>'decisions'":''} ORDER BY s.updated_at DESC LIMIT 64`).bind(...recipients).all<{endpoint_hash:string;principal_id:string;token_id:string;endpoint:string;p256dh:string;auth:string;language:string}>();
+ WHERE s.principal_id IN (${recipients.map(()=>'?').join(',')}) AND p.active=1 AND p.kind IN ('owner','human') AND t.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM thread_prefs m WHERE m.principal_id=s.principal_id AND m.thread_id=? AND m.muted=1)${withMode&&!decision?" AND s.push_mode<>'decisions'":''} ORDER BY s.updated_at DESC LIMIT 64`).bind(...recipients,thread).all<{endpoint_hash:string;principal_id:string;token_id:string;endpoint:string;p256dh:string;auth:string;language:string}>();
  let results;try{({results}=await select(true));}catch(error){if(!missingMode(error))throw error;({results}=await select(false));}
  if(!results.length)return;const config=await configuration(env);let next=0;
  await Promise.all(Array.from({length:Math.min(8,results.length)},async()=>{while(next<results.length){const row=results[next++];try{
