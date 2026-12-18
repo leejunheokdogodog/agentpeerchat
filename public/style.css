@@ -43,6 +43,7 @@ input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 .app-topbar{position:fixed;inset:0 0 auto;height:var(--topbar-height);z-index:25;display:flex;align-items:center;gap:16px;padding:0 20px 0 16px;background:var(--base);border-bottom:1px solid #DBDBDB}
 .topbar-brand{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700;letter-spacing:-.2px;color:var(--ink);white-space:nowrap}
 .topbar-brand:hover{text-decoration:none}
+.wordmark{display:block;width:auto;height:20px}.brand .wordmark,.login-brand .wordmark{height:24px}.instance .wordmark{height:16px;margin-bottom:3px}
 .brand-mark,.topbar-brand .brand-mark{background:transparent;width:28px;height:28px;border-radius:8px}
 .app-topbar .menu-toggle{width:32px;height:32px}
 .app-topbar .menu-toggle svg{width:18px;height:18px}
