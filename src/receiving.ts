@@ -74,6 +74,8 @@ export async function agentPresence(env: Env, viewer?: Principal) {
       AND d.acked_at IS NULL AND d.fetched_at IS NULL) AS waiting_since
     FROM principals p LEFT JOIN agent_receiving_activity a ON a.principal_id=p.id
     WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).bind(since).all<{id:string;active:number;last_checked_at:string|null;working_since:string|null;waiting_since:string|null}>();
+  // A disabled Agent cannot be working or reading, even though old group rooms still deliver to it.
+  for(const p of results)if(!p.active){p.working_since=null;p.waiting_since=null;}
   const working=results.filter(p=>p.working_since).map(p=>p.id);
   const [tasks,typical,reported]=await Promise.all([currentTasks(env,working,since,viewer),typicalWork(env,working),reportedStatuses(env)]);
   const now=Date.now();
@@ -81,8 +83,8 @@ export async function agentPresence(env: Env, viewer?: Principal) {
     const elapsed=p.working_since?now-Date.parse(p.working_since):NaN, median=typical.get(p.id);
     const estimate=Number.isFinite(elapsed)&&median?Math.round(Math.min(0.95,Math.max(0,elapsed/median))*100)/100:null;
     // An Agent's own report wins over the guess from its fetched message and history.
-    const own=reported.get(p.id), message=tasks.get(p.id)??null;
-    const task=own?own.text:message, task_source=own?'reported':message?'message':null;
+    const own=p.active?reported.get(p.id):undefined, message=tasks.get(p.id)??null;
+    const task=!p.active?null:own?own.text:message, task_source=own?'reported':message?'message':null;
     const progress=own&&own.progress!==null?own.progress:estimate, progress_estimated=own&&own.progress!==null?false:estimate!==null;
     return {...p,task,task_source,task_updated_at:own?.updated_at??null,progress,progress_estimated,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')};
   });
