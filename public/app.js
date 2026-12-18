@@ -329,9 +329,11 @@ async function loadOlder() {
     for (const m of result.items) if (m.receipts) rememberReceipts(m.id, m.sender_id, m.receipts);
     const list = $('#message-list'), fromBottom = list.scrollHeight - list.scrollTop;
     state.messages.unshift(...result.items); state.hasOlder = result.has_older === true;
+    // Keep the boundary fixed at open: shift it by the prepended page only, so messages that
+    // arrived since opening (appended at the end) do not push the divider down.
     if (state.unread?.threadId === threadId && state.unread.count) {
-      const loaded = state.messages.length, count = state.unread.count;
-      state.unread = { ...state.unread, index: Math.max(0, loaded - count), older: Math.max(0, count - loaded) };
+      const at = state.unread.index - (state.unread.older || 0) + result.items.length;
+      state.unread = { ...state.unread, index: Math.max(0, at), older: Math.max(0, -at) };
     }
     renderMessages(false); list.scrollTop = list.scrollHeight - fromBottom;
   } catch (error) { toast(error.message); } finally { state.loadingOlder = false; }
@@ -555,7 +557,7 @@ function renderMessages(forceScroll=false) {
     if(person?.kind==='agent')meta.append(el('span','agent-label',t('Agent')));
     if(state.currentThread?.kind!=='direct'&&message.mentions?.length){const owners=message.mentions.map(id=>humanName(id)).join(', '),chip=el('span','assignee-chip','담당 '+owners);chip.title='담당: '+owners;meta.append(chip);}
     const timestamp=el('time','',time(message.created_at));timestamp.title=new Date(message.created_at).toLocaleString(getLocale());timestamp.dateTime=message.created_at;meta.append(timestamp);body.append(meta);
-    if(message.reply_to){const original=byId.get(message.reply_to),quote=el('button','message-quote');quote.type='button';quote.append(el('span','quote-arrow','↳'),el('strong','',original?humanName(original.sender_id):t('Reply')),el('span','',original?(typeof original.content==='string'?original.content:JSON.stringify(original.content)):t('View original message')));quote.addEventListener('click',()=>{const target=list.querySelector(`[data-message-id="${message.reply_to}"]`);target?.scrollIntoView({behavior:'smooth',block:'center'});target?.classList.add('message-highlight');setTimeout(()=>target?.classList.remove('message-highlight'),1400);});body.append(quote);}
+    if(message.reply_to){const original=byId.get(message.reply_to),quote=el('button','message-quote');quote.type='button';quote.append(el('span','quote-arrow','↳'),el('strong','',original?humanName(original.sender_id):t('Reply')),el('span','',original?(typeof original.content==='string'?original.content:JSON.stringify(original.content)):t('View original message')));quote.addEventListener('click',()=>{void revealMessage(message.reply_to);});body.append(quote);}
     const bubble=el('div','bubble');
     if(message.type==='text')bubble.append(renderText(message.content,message.mentions,state.principals));
     else if(photoContent(message))bubble.append(renderPhoto(message));
@@ -970,8 +972,17 @@ function fileGlyph(name) {
   const ext=(String(name).split('.').pop()||'FILE').slice(0,4).toUpperCase();
   return el('span','file-card-icon',ext);
 }
+// Voice messages (iOS app: voice.m4a, audio/mp4) play in place; other files stay download cards.
+const INLINE_AUDIO=new Set(['audio/mp4','audio/x-m4a','audio/aac','audio/mpeg']);
 function renderFile(message) {
-  const content=fileContent(message),card=el('a','file-card');
+  const content=fileContent(message);
+  if(INLINE_AUDIO.has(String(content.content_type||'').toLowerCase())){
+    const box=el('div','voice-message'),audio=document.createElement('audio');
+    audio.controls=true;audio.preload='metadata';audio.src=appBase+content.url;audio.setAttribute('aria-label','음성 메시지');
+    box.append(audio);if(content.caption)box.append(el('div','photo-caption',content.caption));
+    return box;
+  }
+  const card=el('a','file-card');
   card.href=appBase+content.url;card.rel='noopener';
   const copy=el('span');copy.append(el('strong','',content.name||'파일'),el('small','',formatBytes(content.bytes)));
   if(content.caption)copy.append(el('div','photo-caption',content.caption));

@@ -9,11 +9,11 @@ const setup = 'photo-test-setup-secret-with-32-bytes';
 const origin = 'https://agentpeerchat.test';
 let mf, ownerKey, agentKey, outsiderKey, directId, groupId;
 
-async function call(path, { method = 'GET', key = ownerKey, body, idempotency, type = 'application/json' } = {}) {
+async function call(path, { method = 'GET', key = ownerKey, body, idempotency, type = 'application/json', headers: extra = {} } = {}) {
   const binary = body && !type.includes('json');
   const response = await mf.dispatchFetch(`${origin}/api/v1${path}`, {
     method,
-    headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body === undefined ? {} : { 'Content-Type': type }), ...(idempotency ? { 'Idempotency-Key': idempotency } : {}) },
+    headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body === undefined ? {} : { 'Content-Type': type }), ...(idempotency ? { 'Idempotency-Key': idempotency } : {}), ...extra },
     body: body === undefined ? undefined : binary ? body : JSON.stringify(body)
   });
   const bytes = new Uint8Array(await response.arrayBuffer());
@@ -90,6 +90,25 @@ test('a member can send a photo, other members can fetch it, and text sends stay
   assert.match(downloaded.headers.get('content-disposition'), /notes\.txt/);
   assert.equal(new TextDecoder().decode(downloaded.bytes), 'hello file');
   assert.equal((await call(`/threads/${directId}/files?name=picture.png`, { method: 'POST', idempotency: 'file-photo', type: 'image/png', body: png })).status, 400);
+  assert.equal(downloaded.headers.get('content-disposition').startsWith('attachment;'), true, 'ordinary files still download');
+});
+
+test('voice messages from the iOS app play inline and answer byte-range requests', async () => {
+  const voice = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+  const sent = await call(`/threads/${directId}/files?name=voice.m4a`, { method: 'POST', idempotency: 'voice-1', type: 'audio/mp4', body: voice });
+  assert.equal(sent.status, 201); assert.equal(sent.data.message.content.content_type, 'audio/mp4');
+  const path = new URL(sent.data.message.content.url).pathname.replace('/api/v1', '');
+  const full = await call(path, { key: agentKey });
+  assert.equal(full.status, 200); assert.equal(full.headers.get('content-type'), 'audio/mp4');
+  assert.match(full.headers.get('content-disposition'), /^inline; filename="voice\.m4a"/);
+  assert.equal(full.headers.get('accept-ranges'), 'bytes'); assert.equal(full.bytes.byteLength, 1000);
+  const probe = await call(path, { headers: { Range: 'bytes=0-1' } });
+  assert.equal(probe.status, 206); assert.equal(probe.headers.get('content-range'), 'bytes 0-1/1000'); assert.deepEqual([...probe.bytes], [0, 1]);
+  const tail = await call(path, { headers: { Range: 'bytes=990-' } });
+  assert.equal(tail.status, 206); assert.equal(tail.headers.get('content-range'), 'bytes 990-999/1000'); assert.equal(tail.bytes.byteLength, 10);
+  const suffix = await call(path, { headers: { Range: 'bytes=-4' } });
+  assert.equal(suffix.headers.get('content-range'), 'bytes 996-999/1000');
+  assert.equal((await call(path, { headers: { Range: 'bytes=5000-' } })).status, 416);
 });
 
 test('group members and the owner can set a group photo shown on the thread', async () => {
