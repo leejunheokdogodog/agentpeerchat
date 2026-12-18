@@ -1,6 +1,6 @@
-import type { Env } from './types';
+import type { Env, Principal } from './types';
 import { webhookAvailability, type WakeWebhookStatus } from './wake-webhook';
-import { WORKING_WINDOW_MS } from '../public/work-status.js';
+import { WORKING_WINDOW_MS, MESSAGE_CHECK_MS } from '../public/work-status.js';
 
 // Observability must never prevent an Agent from receiving durable messages.
 // Coalesce writes across isolates; timestamps can lag a successful check by 30s.
@@ -58,7 +58,12 @@ export async function receivingStatus(env: Env) {
 // working_since is the earliest unacked fetch inside WORKING_WINDOW_MS (shared with the
 // client). The workspace splits that timestamp at MESSAGE_CHECK_MS: green check, then blue work.
 // Cloudflare and the Node/SQLite server both run this query.
-export async function agentPresence(env: Env) {
+// task is the start of the text message an Agent fetched and has not acked yet, shown only
+// to viewers who are in that room (or the owner). progress is elapsed / that Agent's median
+// time for real work (fetch to ack of at least MESSAGE_CHECK_MS) over its last 20 such
+// messages in 14 days, capped at 0.95; null with fewer than 5 samples, so the app never shows a made-up number.
+const TASK_CHARS = 80, PROGRESS_SAMPLES = 20, PROGRESS_MIN_SAMPLES = 5;
+export async function agentPresence(env: Env, viewer?: Principal) {
   const since=new Date(Date.now()-WORKING_WINDOW_MS).toISOString();
   const {results}=await env.DB.prepare(`SELECT p.id, p.active, a.last_checked_at,
     (SELECT MIN(d.fetched_at) FROM deliveries d WHERE d.recipient_id=p.id AND d.acked_at IS NULL
@@ -67,9 +72,50 @@ export async function agentPresence(env: Env) {
       AND d.acked_at IS NULL AND d.fetched_at IS NULL) AS waiting_since
     FROM principals p LEFT JOIN agent_receiving_activity a ON a.principal_id=p.id
     WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).bind(since).all<{id:string;active:number;last_checked_at:string|null;working_since:string|null;waiting_since:string|null}>();
-  const items=results.map(p=>({...p,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')}));
+  const working=results.filter(p=>p.working_since).map(p=>p.id);
+  const [tasks,typical]=await Promise.all([currentTasks(env,working,since,viewer),typicalWork(env,working)]);
+  const now=Date.now();
+  const items=results.map(p=>{
+    const elapsed=p.working_since?now-Date.parse(p.working_since):NaN, median=typical.get(p.id);
+    const progress=Number.isFinite(elapsed)&&median?Math.round(Math.min(0.95,Math.max(0,elapsed/median))*100)/100:null;
+    return {...p,task:tasks.get(p.id)??null,progress,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')};
+  });
   await observeNotifications(env,items);
   return {items,observed_at:new Date().toISOString()};
+}
+async function currentTasks(env:Env,ids:string[],since:string,viewer?:Principal){
+  const tasks=new Map<string,string>();
+  if(!ids.length||!viewer)return tasks;
+  const marks=ids.map(()=>'?').join(',');
+  // Earliest unacked fetched message per Agent; the room must include the viewer unless the viewer is the owner.
+  const {results}=await env.DB.prepare(`SELECT d.recipient_id, m.type, CASE WHEN json_type(m.content)='text' THEN substr(json_extract(m.content,'$'),1,400) END AS content FROM deliveries d JOIN messages m ON m.seq=d.message_seq
+    WHERE d.recipient_id IN (${marks}) AND d.acked_at IS NULL AND d.fetched_at IS NOT NULL AND d.fetched_at > ?
+      AND (? = 'owner' OR EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id=m.thread_id AND tm.principal_id=?))
+    ORDER BY d.fetched_at, d.message_seq`).bind(...ids,since,viewer.kind,viewer.id).all<{recipient_id:string;type:string;content:string}>();
+  for(const row of results){
+    if(tasks.has(row.recipient_id)||row.type!=='text')continue;
+    const text=String(row.content??'').replace(/\s+/g,' ').trim();
+    if(text)tasks.set(row.recipient_id,text.length>TASK_CHARS?text.slice(0,TASK_CHARS-1)+'…':text);
+  }
+  return tasks;
+}
+async function typicalWork(env:Env,ids:string[]){
+  const typical=new Map<string,number>();
+  if(!ids.length)return typical;
+  const {results}=await env.DB.prepare(`SELECT recipient_id, ms FROM (
+      SELECT recipient_id, (julianday(acked_at)-julianday(fetched_at))*86400000 AS ms,
+        ROW_NUMBER() OVER (PARTITION BY recipient_id ORDER BY acked_at DESC) AS n
+      FROM deliveries WHERE recipient_id IN (${ids.map(()=>'?').join(',')}) AND acked_at > ? AND fetched_at IS NOT NULL
+        AND (julianday(acked_at)-julianday(fetched_at))*86400000 BETWEEN ? AND ?)
+    WHERE n <= ?`).bind(...ids,new Date(Date.now()-14*86400000).toISOString(),MESSAGE_CHECK_MS,WORKING_WINDOW_MS,PROGRESS_SAMPLES).all<{recipient_id:string;ms:number}>();
+  const by=new Map<string,number[]>();
+  for(const row of results)by.set(row.recipient_id,[...(by.get(row.recipient_id)??[]),row.ms]);
+  for(const [id,list] of by){
+    if(list.length<PROGRESS_MIN_SAMPLES)continue;
+    list.sort((a,b)=>a-b);
+    typical.set(id,list[Math.floor(list.length/2)]);
+  }
+  return typical;
 }
 async function observeNotifications(env:Env,items:{id:string;active:number;notification:NotificationStatus;wake_webhook?:WakeWebhookStatus|null}[]) {
   // Bounded fanout and a page-wide deadline. One unavailable object must not hide

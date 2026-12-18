@@ -1,14 +1,14 @@
 import {body,fail} from './security';
 import {validBrowserKey} from './realtime';
 import type {Env} from './types';
+import {ensurePrefs} from './prefs';
 
 // Workers Builds deploys skip D1 migrations, so the iOS tables are also created on first use.
 const IOS_TABLES=[
   "CREATE TABLE IF NOT EXISTS ios_sidebar (principal_id TEXT PRIMARY KEY REFERENCES principals(id) ON DELETE CASCADE, revision INTEGER NOT NULL DEFAULT 0, items TEXT NOT NULL DEFAULT '[]')",
   'CREATE TABLE IF NOT EXISTS ios_devices (device TEXT PRIMARY KEY, principal_id TEXT NOT NULL REFERENCES principals(id), token_id TEXT NOT NULL REFERENCES tokens(id), updated_at TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS ios_devices_session ON ios_devices(token_id)',
-  'CREATE INDEX IF NOT EXISTS ios_devices_owner ON ios_devices(principal_id)',
-  'CREATE TABLE IF NOT EXISTS ios_muted_threads (principal_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, PRIMARY KEY (principal_id,thread_id))'
+  'CREATE INDEX IF NOT EXISTS ios_devices_owner ON ios_devices(principal_id)'
 ];
 let iosReady:Promise<unknown>|undefined;
 export function ensureIOS(db:D1Database){
@@ -49,7 +49,8 @@ export async function notifyIOS(env:Env,ids:string[],thread:string,send:typeof f
   const {APNS_KEY,APNS_TEAM,APNS_KID,APNS_TOPIC}=env;
   if(!ids.length||!APNS_KEY||!APNS_TEAM||!APNS_KID||!APNS_TOPIC)return;
   await ensureIOS(env.DB);
-  const {results}=await env.DB.prepare(`SELECT * FROM ios_devices WHERE principal_id IN (${ids.map(()=>'?').join(',')}) AND NOT EXISTS (SELECT 1 FROM ios_muted_threads m WHERE m.principal_id=ios_devices.principal_id AND m.thread_id=?) ORDER BY updated_at DESC LIMIT 64`).bind(...ids,thread).all<{device:string,principal_id:string,token_id:string,updated_at:string}>();
+  await ensurePrefs(env.DB);
+  const {results}=await env.DB.prepare(`SELECT * FROM ios_devices WHERE principal_id IN (${ids.map(()=>'?').join(',')}) AND NOT EXISTS (SELECT 1 FROM thread_prefs m WHERE m.principal_id=ios_devices.principal_id AND m.thread_id=? AND m.muted=1) ORDER BY updated_at DESC LIMIT 64`).bind(...ids,thread).all<{device:string,principal_id:string,token_id:string,updated_at:string}>();
   if(!results.length)return;
   const jwt=await provider(APNS_KEY,APNS_KID,APNS_TEAM);
   const host=env.APNS_SANDBOX==='1'?'api.sandbox.push.apple.com':'api.push.apple.com';
