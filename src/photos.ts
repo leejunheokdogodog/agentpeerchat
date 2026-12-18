@@ -96,6 +96,13 @@ function contentDisposition(name: string, kind: 'attachment' | 'inline' = 'attac
   const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '') || 'file';
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
+// Only real audio plays in place: the bytes must match the declared type, otherwise the file is stored as a plain download.
+function isAudio(bytes: Uint8Array, type: string) {
+  if (type === 'audio/mp4' || type === 'audio/x-m4a') return bytes.length >= 12 && String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]) === 'ftyp';
+  if (type === 'audio/aac') return bytes.length >= 7 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0;
+  if (type === 'audio/mpeg') return bytes.length >= 3 && ((bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0));
+  return false;
+}
 async function readBounded(request: Request) {
   if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Files must be 1 MB or smaller.');
   const reader = request.body?.getReader();
@@ -114,7 +121,8 @@ async function readBounded(request: Request) {
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   const declared = (request.headers.get('Content-Type') ?? 'application/octet-stream').split(';')[0].trim().toLowerCase() || 'application/octet-stream';
-  const type = declared === 'text/html' || declared === 'image/svg+xml' || declared.includes('script') ? 'application/octet-stream' : declared;
+  const unsafe = declared === 'text/html' || declared === 'image/svg+xml' || declared.includes('script') || (INLINE_AUDIO.has(declared) && !isAudio(bytes, declared));
+  const type = unsafe ? 'application/octet-stream' : declared;
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
   return { bytes, type, digest };
 }

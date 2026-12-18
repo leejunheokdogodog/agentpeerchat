@@ -94,7 +94,9 @@ test('a member can send a photo, other members can fetch it, and text sends stay
 });
 
 test('voice messages from the iOS app play inline and answer byte-range requests', async () => {
+  // M4A starts with an ISO-BMFF 'ftyp' box (brand M4A).
   const voice = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+  voice.set([0, 0, 0, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20], 0);
   const sent = await call(`/threads/${directId}/files?name=voice.m4a`, { method: 'POST', idempotency: 'voice-1', type: 'audio/mp4', body: voice });
   assert.equal(sent.status, 201); assert.equal(sent.data.message.content.content_type, 'audio/mp4');
   const path = new URL(sent.data.message.content.url).pathname.replace('/api/v1', '');
@@ -103,12 +105,16 @@ test('voice messages from the iOS app play inline and answer byte-range requests
   assert.match(full.headers.get('content-disposition'), /^inline; filename="voice\.m4a"/);
   assert.equal(full.headers.get('accept-ranges'), 'bytes'); assert.equal(full.bytes.byteLength, 1000);
   const probe = await call(path, { headers: { Range: 'bytes=0-1' } });
-  assert.equal(probe.status, 206); assert.equal(probe.headers.get('content-range'), 'bytes 0-1/1000'); assert.deepEqual([...probe.bytes], [0, 1]);
+  assert.equal(probe.status, 206); assert.equal(probe.headers.get('content-range'), 'bytes 0-1/1000'); assert.deepEqual([...probe.bytes], [0, 0]);
   const tail = await call(path, { headers: { Range: 'bytes=990-' } });
   assert.equal(tail.status, 206); assert.equal(tail.headers.get('content-range'), 'bytes 990-999/1000'); assert.equal(tail.bytes.byteLength, 10);
   const suffix = await call(path, { headers: { Range: 'bytes=-4' } });
   assert.equal(suffix.headers.get('content-range'), 'bytes 996-999/1000');
   assert.equal((await call(path, { headers: { Range: 'bytes=5000-' } })).status, 416);
+  const fake = await call(`/threads/${directId}/files?name=voice.m4a`, { method: 'POST', idempotency: 'voice-fake', type: 'audio/mp4', body: Buffer.from('<html><script>alert(1)</script></html>') });
+  assert.equal(fake.status, 201); assert.equal(fake.data.message.content.content_type, 'application/octet-stream', 'bytes that are not M4A are not labelled audio');
+  const fakeFile = await call(new URL(fake.data.message.content.url).pathname.replace('/api/v1', ''), { key: agentKey });
+  assert.match(fakeFile.headers.get('content-disposition'), /^attachment;/);
 });
 
 test('group members and the owner can set a group photo shown on the thread', async () => {
