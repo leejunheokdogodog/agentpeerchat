@@ -65,3 +65,13 @@ test('room header prioritizes stalled agents and excludes archived accounts',()=
  const stalled=agents.slice(1).map(p=>({...p,state:'stalled'}));
  assert.deepEqual(headerAgents(stalled,p=>p),{visible:stalled,hidden:0});
 });
+
+test('show explicit task summaries without leaking message previews', async()=>{
+ const {reportedTask}=await import('../public/agent-presence.js');
+ const record={task_source:'reported',task:'  빌드\n검증 중 '};
+ assert.equal(reportedTask({state:'working'},record),'빌드 검증 중');
+ for(const state of ['disabled','unknown'])assert.equal(reportedTask({state},record),'');
+ for(const task_source of ['message',null,undefined])assert.equal(reportedTask({state:'working'},{...record,task_source}),'');
+ const agents=['','a','b','c','d'].map(summary=>({kind:'agent',summary,state:'working'}));
+ assert.deepEqual(headerAgents(agents,p=>p),{visible:agents.slice(1),hidden:1});
+});

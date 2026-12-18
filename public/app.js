@@ -1,7 +1,7 @@
 import {createAppExperience,createPushClient} from './pwa.js';
 import {createDecisions,decisionAnswer,focusMessage,isDecision} from './decisions.js';
 import {answerBundle,answersFor,conclusionBoard,foldBubble,latestConclusion,unreadStart} from './digest.js';
-import {agentPresence,headerAgents} from './agent-presence.js';
+import {agentPresence,headerAgents,reportedTask} from './agent-presence.js';
 import {nextWorkTierChange} from './work-status.js';
 import {readAvatarModel, fillReadAvatars, avatarColor} from './read-receipts.js';
 import {t, initLanguage, getLocale} from './i18n.js';
@@ -189,7 +189,7 @@ async function refreshData(isCurrent) {
   if (!isCurrent()) return;
   const principals=directory.items,threads=conversations.items;
   state.principals = principals; state.threads = threads;
-  notifications.update(threads,state.me,principals,state.selected); renderThreads(); renderPrincipals();renderChatPresence();
+  notifications.update(threads,state.me,principals,state.selected); renderThreads(); renderPrincipals();if(state.inspector)renderMembers();renderChatPresence();
   if (state.selected) await loadMessages();
   if (isCurrent() && state.me.kind === 'owner') await renderPairings();
 }
@@ -218,10 +218,19 @@ function statusText(status){
   if(koreanReceipts()){if(status.state==='working')return '작업중';if(status.state==='reviewing')return '확인중';if(status.state==='stalled')return '멈춤';}
   return t(status.label);
 }
-function presenceLabel(person){const status=presenceFor(person),record=state.presence.get(person.id);return `${person.name}: ${statusText(status)}`+(record?.last_checked_at?` · ${t('Last inbox check')}: ${new Date(record.last_checked_at).toLocaleString(getLocale())}`:'');}
-function presenceBadge(person,withName=false){const status=presenceFor(person),badge=el('span',`agent-presence ${status.state}`);badge.append(el('span','presence-dot'),document.createTextNode((withName?person.name+' · ':'')+statusText(status)));badge.title=presenceLabel(person);return badge;}
+function taskLabel(status,record){
+ const summary=reportedTask(status,record);
+ return summary && (koreanReceipts()||getLocale().startsWith("ko")) ? "지금: "+summary : summary;
+}
+function presenceLabel(person){const status=presenceFor(person),record=state.presence.get(person.id);const summary=taskLabel(status,record);return `${person.name}: ${statusText(status)}`+(summary?" · "+summary:"")+(record?.last_checked_at?` · ${t('Last inbox check')}: ${new Date(record.last_checked_at).toLocaleString(getLocale())}`:'');}
+function presenceBadge(person,withName=false){const status=presenceFor(person),badge=el('span',`agent-presence ${status.state}`);badge.append(el('span','presence-dot'),document.createTextNode((withName?person.name+' · ':'')+statusText(status)));const summary=taskLabel(status,state.presence.get(person.id));
+ if(summary)badge.append(el('span','agent-task',summary));
+ badge.title=presenceLabel(person);return badge;}
 function renderChatPresence(){
- const target=$('#chat-receiving');target.replaceChildren();const {visible,hidden}=headerAgents(state.members,presenceFor);
+ const target=$('#chat-receiving');target.replaceChildren();const {visible,hidden}=headerAgents(state.members,person=>{
+   const status=presenceFor(person);
+   return {...status,summary:reportedTask(status,state.presence.get(person.id))};
+ });
  for(const person of visible)target.append(presenceBadge(person,visible.length>1));
  if(hidden)target.append(el('span','presence-more',`+${hidden}`));
  target.hidden=!visible.length;

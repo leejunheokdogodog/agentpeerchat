@@ -179,3 +179,6 @@ html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;text-
 button,a,[role="button"],summary,label{touch-action:manipulation}
 button,[role="button"]{-webkit-user-select:none;user-select:none}
 @media(pointer:coarse){input:not([type=checkbox]):not([type=radio]):not([type=range]),select:not(.app-topbar select),textarea{font-size:16px!important}}
+.agent-presence:has(.agent-task){max-width:100%;flex-wrap:wrap;white-space:normal}
+.agent-task{font-size:12px;font-weight:600;color:var(--text,currentColor);overflow-wrap:anywhere}
+#chat-receiving .agent-presence:has(.agent-task){flex:none;max-width:none;white-space:nowrap;flex-wrap:nowrap}
