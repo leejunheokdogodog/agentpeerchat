@@ -108,6 +108,34 @@ test('idempotency survives retries, rejects changed payload, and concurrent dire
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM messages WHERE idempotency_key = 'concurrent-direct'").first()).n, 1);
 });
 
+test('each person pins, mutes, archives and marks rooms read; unread counts others after the read position', async () => {
+  const roomId = (await call('/threads', { method: 'POST', key: a.key, body: { title: 'Prefs room', members: [ownerId] } })).data.thread.id;
+  const send = (key, i) => call('/messages', { method: 'POST', key, idempotency: `prefs-${i}`, body: { thread_id: roomId, type: 'text', content: `prefs ${i}` } });
+  for (let i = 0; i < 3; i += 1) assert.equal((await send(a.key, i)).status, 201);
+  const listed = async (key = ownerKey) => (await call('/threads?limit=100', { key })).data.items.find(thread => thread.id === roomId);
+  const fresh = await listed();
+  assert.deepEqual(fresh.prefs, { pinned: false, pinned_at: null, muted: false, archived: false, archived_at: null, read_seq: null });
+  assert.equal(fresh.unread_count, null, 'no read position yet means unknown, not everything');
+  const seqs = (await call(`/threads/${roomId}?limit=100`)).data.items.map(m => m.seq);
+  const pinned = await call(`/threads/${roomId}/prefs`, { method: 'PATCH', body: { pinned: true, muted: true, read_seq: seqs[0] } });
+  assert.equal(pinned.status, 200);
+  assert.equal(pinned.data.prefs.pinned, true); assert.match(pinned.data.prefs.pinned_at, /^\d{4}-/); assert.equal(pinned.data.prefs.muted, true); assert.equal(pinned.data.prefs.read_seq, seqs[0]);
+  assert.equal((await listed()).unread_count, 2);
+  assert.equal((await send(ownerKey, 'own')).status, 201);
+  assert.equal((await listed()).unread_count, 2, 'my own messages are not unread');
+  const back = await call(`/threads/${roomId}/prefs`, { method: 'PATCH', body: { read_seq: seqs[0] - 1, archived: true } });
+  assert.equal(back.data.prefs.read_seq, seqs[0], 'read position never moves backward'); assert.equal(back.data.prefs.archived, true); assert.equal(back.data.prefs.pinned, true, 'unsent fields stay');
+  await call(`/threads/${roomId}/prefs`, { method: 'PATCH', body: { read_seq: seqs.at(-1), pinned: false, archived: false } });
+  const after = await listed();
+  assert.equal(after.unread_count, 0); assert.equal(after.prefs.pinned, false); assert.equal(after.prefs.archived, false); assert.equal(after.prefs.muted, true);
+  assert.equal((await listed(a.key)).prefs.pinned, false, 'settings are per person');
+  assert.equal((await listed(a.key)).unread_count, null);
+  assert.equal((await call(`/threads/${roomId}/prefs`, { method: 'PATCH', body: { pinned: 'yes' } })).status, 400);
+  assert.equal((await call(`/threads/${roomId}/prefs`, { method: 'PATCH', body: { read_seq: -1 } })).status, 400);
+  assert.equal((await call(`/threads/${roomId}/prefs`, { method: 'PATCH', body: {} })).status, 400);
+  assert.equal((await call(`/threads/${roomId}/prefs`, { method: 'PATCH', key: c.key, body: { pinned: true } })).status, 404, 'non-members cannot touch the room');
+});
+
 test('rooms open at their newest messages and page back; pictures travel as cacheable links', async () => {
   const groupId = (await call('/threads', { method: 'POST', key: a.key, body: { title: 'Window room', members: [ownerId] } })).data.thread.id;
   for (let i = 0; i < 5; i += 1) assert.equal((await call('/messages', { method: 'POST', key: a.key, idempotency: `window-${i}`, body: { thread_id: groupId, type: 'text', content: `window ${i}` } })).status, 201);

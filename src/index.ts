@@ -347,12 +347,17 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   if (path === '/threads' && method === 'GET') {
     const { after, limit } = pagination(url);
     // Thread pagination uses rowid cursors; messages have a separate global sequence.
+    // Unread counts others' messages after the caller's saved read position, capped at 100 so long rooms stay cheap.
+    await ensurePrefs(env.DB);
     const { results } = await env.DB.prepare(`SELECT t.rowid AS cursor, t.*,
       (SELECT json_group_array(json_object('id', pm.id, 'name', pm.name, 'kind', pm.kind, 'avatar', pm.avatar)) FROM thread_members tm JOIN principals pm ON pm.id = tm.principal_id WHERE tm.thread_id = t.id) AS participants,
-      (SELECT json_object('type', m.type, 'content', json(m.content), 'sender_id', m.sender_id, 'created_at', m.created_at) FROM messages m WHERE m.seq = t.last_message_seq) AS last_message
-      FROM threads t WHERE t.rowid > ? ${p.kind === 'agent' ? 'AND EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = t.id AND tm.principal_id = ?)' : ''}
-      ORDER BY t.rowid ASC LIMIT ?`).bind(after, ...(p.kind === 'agent' ? [p.id] : []), limit + 1).all<{ cursor: number; last_message: string | null }>();
-    const items = results.slice(0, limit).map(row => { const item = { ...row, last_message: row.last_message ? JSON.parse(row.last_message) : null, participants: (JSON.parse((row as unknown as { participants: string }).participants) as { id: string; name: string; avatar?: unknown }[]).map(withAvatarRef) }; return decorateThread(viewerTitle(item, item.participants, p.id) as Record<string, unknown>); });
+      (SELECT json_object('type', m.type, 'content', json(m.content), 'sender_id', m.sender_id, 'created_at', m.created_at) FROM messages m WHERE m.seq = t.last_message_seq) AS last_message,
+      tp.pinned_at AS pref_pinned_at, tp.muted AS pref_muted, tp.archived_at AS pref_archived_at, tp.read_seq AS pref_read_seq,
+      CASE WHEN tp.read_seq IS NULL THEN NULL ELSE (SELECT COUNT(*) FROM (SELECT 1 FROM messages um WHERE um.thread_id = t.id AND um.seq > tp.read_seq AND um.sender_id <> ? LIMIT 100)) END AS unread_count
+      FROM threads t LEFT JOIN thread_prefs tp ON tp.thread_id = t.id AND tp.principal_id = ?
+      WHERE t.rowid > ? ${p.kind === 'agent' ? 'AND EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = t.id AND tm.principal_id = ?)' : ''}
+      ORDER BY t.rowid ASC LIMIT ?`).bind(p.id, p.id, after, ...(p.kind === 'agent' ? [p.id] : []), limit + 1).all<{ cursor: number; last_message: string | null } & PrefColumns>();
+    const items = results.slice(0, limit).map(({ pref_pinned_at, pref_muted, pref_archived_at, pref_read_seq, ...row }) => { const item = { ...row, prefs: prefsOf({ pref_pinned_at, pref_muted, pref_archived_at, pref_read_seq }), last_message: row.last_message ? JSON.parse(row.last_message) : null, participants: (JSON.parse((row as unknown as { participants: string }).participants) as { id: string; name: string; avatar?: unknown }[]).map(withAvatarRef) }; return decorateThread(viewerTitle(item, item.participants, p.id) as Record<string, unknown>); });
     return json({ items, next_cursor: String(items.at(-1)?.cursor ?? after), has_more: results.length > limit });
   }
   match = /^\/threads\/([^/]+)\/members$/.exec(path);
@@ -384,6 +389,34 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     return json({ items: await Promise.all(members.map(async member => ({
       principal_id: member.id, connected: member.active ? await receiverConnected(env, member.id) : false
     }))) });
+  }
+  match = /^\/threads\/([^/]+)\/prefs$/.exec(path);
+  if (match && method === 'PATCH') {
+    // Each person's own pin, mute, archive and read position for a room they can see.
+    await threadAccess(env, match[1], p);
+    await ensurePrefs(env.DB);
+    const b = await body(request), flag = (key: string) => {
+      if (b[key] === undefined) return undefined;
+      if (typeof b[key] !== 'boolean') fail(400, 'invalid_field', `${key} must be true or false.`);
+      return b[key] as boolean;
+    };
+    const pinned = flag('pinned'), muted = flag('muted'), archived = flag('archived');
+    const readSeq = b.read_seq === undefined ? undefined : Number(b.read_seq);
+    if (readSeq !== undefined && (!Number.isSafeInteger(readSeq) || readSeq < 0)) fail(400, 'invalid_field', 'read_seq must be a nonnegative integer.');
+    if (pinned === undefined && muted === undefined && archived === undefined && readSeq === undefined) fail(400, 'invalid_field', 'Send pinned, muted, archived or read_seq.');
+    const now = new Date().toISOString();
+    // read_seq only moves forward, so a slower device cannot mark messages unread again.
+    await env.DB.prepare(`INSERT INTO thread_prefs(principal_id, thread_id, pinned_at, muted, archived_at, read_seq, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(principal_id, thread_id) DO UPDATE SET
+        pinned_at = CASE WHEN ? IS NULL THEN pinned_at WHEN ? = 1 THEN COALESCE(pinned_at, excluded.updated_at) ELSE NULL END,
+        muted = COALESCE(?, muted),
+        archived_at = CASE WHEN ? IS NULL THEN archived_at WHEN ? = 1 THEN COALESCE(archived_at, excluded.updated_at) ELSE NULL END,
+        read_seq = CASE WHEN ? IS NULL THEN read_seq ELSE MAX(COALESCE(read_seq, 0), ?) END,
+        updated_at = excluded.updated_at`)
+      .bind(p.id, match[1], pinned ? now : null, muted ? 1 : 0, archived ? now : null, readSeq ?? null, now,
+        tri(pinned), tri(pinned), tri(muted), tri(archived), tri(archived), readSeq ?? null, readSeq ?? null).run();
+    const row = await env.DB.prepare('SELECT pinned_at AS pref_pinned_at, muted AS pref_muted, archived_at AS pref_archived_at, read_seq AS pref_read_seq FROM thread_prefs WHERE principal_id = ? AND thread_id = ?').bind(p.id, match[1]).first<PrefColumns>();
+    return json({ prefs: prefsOf(row!) });
   }
   match = /^\/threads\/([^/]+)\/activity$/.exec(path);
   if (match && method === 'GET') {
@@ -636,3 +669,17 @@ export default {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 } satisfies ExportedHandler<Env>;
+
+// Automatic deploys don't run D1 migrations, so the table is also created on first use (same SQL as migration 0025).
+let prefsReady: D1Database | null = null;
+async function ensurePrefs(db: D1Database) {
+  if (prefsReady === db) return;
+  await db.prepare(`CREATE TABLE IF NOT EXISTS thread_prefs (principal_id TEXT NOT NULL REFERENCES principals(id), thread_id TEXT NOT NULL REFERENCES threads(id),
+    pinned_at TEXT, muted INTEGER NOT NULL DEFAULT 0, archived_at TEXT, read_seq INTEGER, updated_at TEXT NOT NULL, PRIMARY KEY (principal_id, thread_id))`).run();
+  prefsReady = db;
+}
+type PrefColumns = { pref_pinned_at: string | null; pref_muted: number | null; pref_archived_at: string | null; pref_read_seq: number | null };
+const tri = (value: boolean | undefined) => value === undefined ? null : value ? 1 : 0;
+function prefsOf(row: PrefColumns) {
+  return { pinned: !!row.pref_pinned_at, pinned_at: row.pref_pinned_at ?? null, muted: !!row.pref_muted, archived: !!row.pref_archived_at, archived_at: row.pref_archived_at ?? null, read_seq: row.pref_read_seq ?? null };
+}
