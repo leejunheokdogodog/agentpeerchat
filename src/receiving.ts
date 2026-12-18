@@ -1,4 +1,5 @@
 import type { Env, Principal } from './types';
+import { reportedStatuses } from './agent-status';
 import { webhookAvailability, type WakeWebhookStatus } from './wake-webhook';
 import { WORKING_WINDOW_MS, MESSAGE_CHECK_MS } from '../public/work-status.js';
 
@@ -74,12 +75,16 @@ export async function agentPresence(env: Env, viewer?: Principal) {
     FROM principals p LEFT JOIN agent_receiving_activity a ON a.principal_id=p.id
     WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).bind(since).all<{id:string;active:number;last_checked_at:string|null;working_since:string|null;waiting_since:string|null}>();
   const working=results.filter(p=>p.working_since).map(p=>p.id);
-  const [tasks,typical]=await Promise.all([currentTasks(env,working,since,viewer),typicalWork(env,working)]);
+  const [tasks,typical,reported]=await Promise.all([currentTasks(env,working,since,viewer),typicalWork(env,working),reportedStatuses(env)]);
   const now=Date.now();
   const items=results.map(p=>{
     const elapsed=p.working_since?now-Date.parse(p.working_since):NaN, median=typical.get(p.id);
-    const progress=Number.isFinite(elapsed)&&median?Math.round(Math.min(0.95,Math.max(0,elapsed/median))*100)/100:null;
-    return {...p,task:tasks.get(p.id)??null,progress,progress_estimated:progress!==null,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')};
+    const estimate=Number.isFinite(elapsed)&&median?Math.round(Math.min(0.95,Math.max(0,elapsed/median))*100)/100:null;
+    // An Agent's own report wins over the guess from its fetched message and history.
+    const own=reported.get(p.id), message=tasks.get(p.id)??null;
+    const task=own?own.text:message, task_source=own?'reported':message?'message':null;
+    const progress=own&&own.progress!==null?own.progress:estimate, progress_estimated=own&&own.progress!==null?false:estimate!==null;
+    return {...p,task,task_source,task_updated_at:own?.updated_at??null,progress,progress_estimated,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')};
   });
   await observeNotifications(env,items);
   return {items,observed_at:new Date().toISOString()};

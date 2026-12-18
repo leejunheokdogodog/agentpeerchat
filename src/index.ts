@@ -1,6 +1,7 @@
 import { sidebar } from './sidebar';
 import {iosDevice,scheduleIOS,ensureIOS,pushHealth} from './apns';
 import { ensurePrefs, setMuted } from './prefs';
+import { agentStatusRoute } from './agent-status';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
 import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, browserConnect, notifyBrowsers } from './realtime';
 import { receivingStatus, agentPresence, recordInboxCheck } from './receiving';
@@ -158,6 +159,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const receiverResponse=await receiverRoutes(request,env,path,p);if(receiverResponse)return receiverResponse;
   const wakeResponse = await wakeRoutes(request, env, path, p); if (wakeResponse) return wakeResponse;
   if(path==='/messages'&&method==='POST'||/^\/messages\/[^/]+\/ack$/.test(path)&&method==='POST')await checkReceiverFence(request,env,p);
+  if (path === '/agents/status') return json(await agentStatusRoute(request, env, p));
   if (path === '/agents/presence' && method === 'GET') {
     if (p.kind === 'agent') fail(403, 'human_required', 'Use a signed-in workspace viewer.');
     return json(await agentPresence(env, p));
