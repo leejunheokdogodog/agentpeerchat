@@ -19,13 +19,19 @@ export function agentPresence(person,record,observedAt,{now=Date.now(),online=gl
 }
 
 export function headerAgents(members, presenceFor) {
- const stalled = [], others = [];
+ const stalled = [], reports = [], others = [];
  for (const person of members) {
   if (person.kind !== 'agent') continue;
-  const {state} = presenceFor(person);
+  const {state,summary} = presenceFor(person);
   if (state === 'disabled') continue;
-  (state === 'stalled' ? stalled : others).push(person);
+  (state === 'stalled' ? stalled : summary ? reports : others).push(person);
  }
- const visible = stalled.concat(others.slice(0, Math.max(0, 3 - stalled.length)));
- return {visible, hidden: stalled.length + others.length - visible.length};
+ const visible = stalled.concat(reports, others.slice(0, Math.max(0, 3 - stalled.length - reports.length)));
+ return {visible, hidden: stalled.length + reports.length + others.length - visible.length};
+}
+
+// Only explicit reports are safe to show. Other tasks may contain message excerpts.
+export function reportedTask(status,record) {
+ if(status.state==='disabled'||status.state==='unknown'||record?.task_source!=='reported'||typeof record.task!=='string')return '';
+ return record.task.trim().replace(/\s+/gu,' ');
 }
