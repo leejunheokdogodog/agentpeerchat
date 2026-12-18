@@ -139,8 +139,8 @@ test('push preview shows sender, room and plain-text message start',async()=>{
  assert.equal(m.previewBody('artifact',{media:'file',content_type:'audio/mp4',name:'voice.m4a'}),'음성 메시지');
  assert.equal(m.previewBody('json',{a:1}),'');
  const long='가'.repeat(300);const env={DB:{prepare:()=>({bind(){return this},first:async()=>({title:'독고독 AI 단톡방'})})}};
- const group=await m.pushPreview(env,'thr_abc','몽피',  'text',long);assert.equal(group.title,'몽피 · 독고독 AI 단톡방');assert.equal([...group.body].length,120);assert.ok(group.body.endsWith('…'));
- const direct=await m.pushPreview({DB:{prepare(){throw Error('no lookup for direct rooms')}}},'thr_dm_x','번개맨','text','안녕');assert.deepEqual(direct,{title:'번개맨',body:'안녕'});
+ const group=await m.pushPreview(env,'thr_abc',{id:'agt_m',name:'몽피'},'text',long);assert.equal(group.title,'몽피 · 독고독 AI 단톡방');assert.equal([...group.body].length,120);assert.ok(group.body.endsWith('…'));
+ const direct=await m.pushPreview({DB:{prepare(){throw Error('no lookup for direct rooms')}}},'thr_dm_x',{id:'agt_b',name:'번개맨'},'text','안녕');assert.deepEqual(direct,{title:'번개맨',body:'안녕',sender:{id:'agt_b',name:'번개맨',avatar_url:null},group_name:null});
 });
 test('APNs sends the preview as a titled alert',async()=>{
  const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});let body;
@@ -148,4 +148,24 @@ test('APNs sends the preview as a titled alert',async()=>{
   DB:{batch:async()=>[],prepare(){return {bind(){return this},first:async()=>true,all:async()=>({results:[{device:'cd'.repeat(32),principal_id:'owner',token_id:'t',updated_at:'x'}]}),run(){}}}}};
  await notifyIOS(env,['owner'],'room',async(url,o)=>{body=JSON.parse(o.body);return new Response(null,{status:200});},{title:'몽피',body:'안녕하세요'});
  assert.deepEqual(body.aps.alert,{title:'몽피',body:'안녕하세요'});assert.equal(body.aps['thread-id'],'room');
+});
+
+test('communication alerts carry sender fields and a signed avatar link that only opens the current picture',async()=>{
+ const {outputFiles}=await build({entryPoints:['src/push-avatar.ts'],bundle:true,write:false,format:'esm'});
+ const a=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+ let avatar='data:image/png;base64,iVBORw0KGgo=';
+ const env={SETUP_SECRET:'s3cret',DB:{prepare:()=>({bind(){return this},first:async()=>({avatar})})}};
+ const link=await a.signedAvatarUrl(env,'https://x.dev','agt_m',avatar);assert.match(link,/^https:\/\/x\.dev\/api\/v1\/push-avatar\/agt_m\?v=[a-z0-9]+&exp=\d+&sig=[\w-]{43}$/);
+ const get=u=>a.pushAvatarRoute(new Request(u),env,new URL(u).pathname.slice(7));
+ const ok=await get(link);assert.equal(ok.status,200);assert.equal(ok.headers.get('content-type'),'image/png');
+ assert.equal((await get(link.replace(/sig=.{4}/,'sig=AAAA'))).status,404);
+ assert.equal((await get(link.replace('agt_m','agt_x'))).status,404);
+ const old=await a.signedAvatarUrl(env,'https://x.dev','agt_m',avatar,Date.now()-8*24*3600e3);assert.equal((await get(old)).status,404);
+ avatar='data:image/png;base64,iVBORw0KGgoAAAA=';assert.equal((await get(link)).status,404);
+ assert.equal(await a.signedAvatarUrl(env,'https://x.dev','agt_m',null),null);
+ const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});let body;
+ const apnsEnv={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'k',APNS_TEAM:'t',APNS_TOPIC:'a.b',
+  DB:{batch:async()=>[],prepare(){return {bind(){return this},first:async()=>true,all:async()=>({results:[{device:'ef'.repeat(32),principal_id:'owner',token_id:'t',updated_at:'x'}]}),run(){}}}}};
+ await notifyIOS(apnsEnv,['owner'],'room',async(u,o)=>{body=JSON.parse(o.body);return new Response(null,{status:200});},{title:'몽피 · 방',body:'hi',sender:{id:'agt_m',name:'몽피',avatar_url:link},group_name:'방'});
+ assert.equal(body.aps['mutable-content'],1);assert.equal(body.sender_id,'agt_m');assert.equal(body.sender_name,'몽피');assert.equal(body.sender_avatar_url,link);assert.equal(body.group_name,'방');assert.equal(body.thread_id,'room');
 });

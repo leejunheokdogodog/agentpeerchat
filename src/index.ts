@@ -1,6 +1,7 @@
 import { sidebar } from './sidebar';
 import {iosDevice,scheduleIOS,ensureIOS,pushHealth} from './apns';
 import {pushPreview} from './push-preview';
+import {pushAvatarRoute} from './push-avatar';
 import { ensurePrefs, setMuted } from './prefs';
 import { agentStatusRoute } from './agent-status';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
@@ -59,6 +60,8 @@ function viewerTitle<T extends Record<string, unknown>>(thread: T, participants:
 }
 
 async function publicRoutes(request: Request, env: Env, path: string) {
+  const pushAvatar = await pushAvatarRoute(request, env, path);
+  if (pushAvatar) return pushAvatar;
   const pairingResponse = await pairingPublic(request, env, path);
   if (pairingResponse) return pairingResponse;
   const ownerLoginResponse = await ownerLoginRedeem(request, env, path);
@@ -587,7 +590,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     if (!result.replayed) await notifyAgents(env, recipients);
     else await enqueueWakeWebhooks(env, recipients);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, (await threadMembers(env,threadId)).map(member=>member.id));
-    const preview = result.replayed ? undefined : await pushPreview(env, threadId, p.name, type, content);
+    const preview = result.replayed ? undefined : await pushPreview(env, threadId, p, type, content, url.origin);
     if (!result.replayed) await scheduleIOS(env, recipients, threadId, ctx, preview);
     if(!result.replayed){const job=notifyPush(env,recipients,threadId,url.origin,fetch,{decision:isDecisionRequest(type,content),preview}).catch(()=>console.warn(JSON.stringify({code:'browser_push_deferred'})));if(ctx)ctx.waitUntil(job);else await job;}
     const direct=await directHints(env,result.message,recipients);

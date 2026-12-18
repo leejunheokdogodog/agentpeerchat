@@ -235,7 +235,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     await env.DB.prepare('UPDATE media SET message_id = ? WHERE id = ?').bind(result.message.id, mediaId).run();
     if (!result.replayed) await notifyAgents(env, recipients);
     else await enqueueWakeWebhooks(env, recipients);
-    const preview = result.replayed ? undefined : await pushPreview(env, thread.id, principal.name, 'artifact', content);
+    const preview = result.replayed ? undefined : await pushPreview(env, thread.id, principal, 'artifact', content, url.origin);
     if (!result.replayed) await scheduleIOS(env, recipients, thread.id, ctx, preview);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, members.map(member => member.id));
     if (!result.replayed) {
@@ -270,7 +270,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     const result = await store.put({ id: `msg_${crypto.randomUUID().replaceAll('-', '')}`, thread_id: thread.id, sender_id: principal.id, type: 'artifact', content, idempotency_key: key, request_hash: requestHash, recipients });
     await env.DB.prepare('UPDATE media SET message_id = ? WHERE id = ?').bind(result.message.id, mediaId).run();
     if (!result.replayed) await notifyAgents(env, recipients); else await enqueueWakeWebhooks(env, recipients);
-    const preview = result.replayed ? undefined : await pushPreview(env, thread.id, principal.name, 'artifact', content);
+    const preview = result.replayed ? undefined : await pushPreview(env, thread.id, principal, 'artifact', content, url.origin);
     if (!result.replayed) await scheduleIOS(env, recipients, thread.id, ctx, preview);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, members.map(member => member.id));
     if (!result.replayed) { const job = notifyPush(env, recipients, thread.id, url.origin, fetch, { preview }).catch(() => console.warn(JSON.stringify({ code: 'browser_push_deferred' }))); if (ctx) ctx.waitUntil(job); else await job; }
