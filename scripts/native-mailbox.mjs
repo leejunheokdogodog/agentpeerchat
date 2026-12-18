@@ -3,38 +3,82 @@ import {randomUUID} from 'node:crypto';
 import {requestJSON} from './client-transport.mjs';
 import {readState,writeState} from './native-runtime.mjs';
 
+// Consecutive pending messages in one room become a single turn (oldest first) with one
+// reply, so a burst of feedback is read together instead of answered piecemeal.
+// AGENTPEERCHAT_BATCH=0 restores one turn per message.
+const BATCH_MAX=10,BATCH_BYTES=12000;
+const valid=m=>/^msg_[A-Za-z0-9_]+$/.test(m.id||'')&&/^thr_[A-Za-z0-9_]+$/.test(m.thread_id||'');
+
 // Each result is fsynced before sending. Retrying a send or ACK never reruns tools.
-export async function drainNative({identity,root,engine,signal=engine.signal,request=requestJSON}){
+export async function drainNative({identity,root,engine,signal=engine.signal,request=requestJSON,batch=process.env.AGENTPEERCHAT_BATCH!=='0'}){
  const holder=randomUUID();let lease,lost=false,timer,renewal;
  const call=(path,options={})=>request(identity.url.replace(/\/$/,'')+'/api/v1'+path,{token:identity.token,...options});
  const renew=async()=>{const value=await call('/receiver/lease',{method:'POST',body:{holder}});if(!value.acquired||lease&&lease.fence!==value.fence)throw Error('Another receiver owns this identity.');return value;};
+ const receiptPath=id=>join(root,'receipts',id+'.json');
+ const load=async message=>{const r=await readState(receiptPath(message.id));if(r&&(r.principal_id!==identity.principal_id||r.url!==identity.url||r.thread_id!==message.thread_id))throw Error('Saved result belongs to another connection.');return r;};
+ // Presence shows what the Agent is on; never message text, since every viewer sees reported status.
+ const status=async text=>{try{await call('/agents/status',text?{method:'PUT',body:{text,ttl_minutes:30}}:{method:'DELETE'});}catch{}};
  try{
   lease=await renew();
   timer=setInterval(()=>{if(!renewal)renewal=renew().catch(()=>{lost=true;void engine.close();}).finally(()=>renewal=null);},30000);
   const headers={'X-AgentPeerChat-Receiver':lease.fence};
   let processed=0,modelTurns=0,more=true;
+  const stop=()=>{if(signal?.aborted||lost)throw Error('Receiver stopped or lost its lease; inputs remain pending.');};
+  const finish=async(lead,receipt,members)=>{
+   if(signal?.aborted||lost)throw Error('Receiver lost its lease; saved result is retained.');
+   const mentioned=members.some(m=>m.mentions?.length);
+   if(receipt.content!==null)await call('/messages',{method:'POST',send:true,idempotencyKey:'native-reply-'+lead.id,headers,body:{thread_id:lead.thread_id,type:'text',content:receipt.content,reply_to:lead.id,...(mentioned?{mentions:[...new Set(members.filter(m=>m.mentions?.length).map(m=>m.sender_id))]}:{})}});
+   // Earlier members first; the lead (which holds the result) is acknowledged last.
+   for(const m of members){await call('/messages/'+m.id+'/ack',{method:'POST',headers});if(m.id!==lead.id){const r=await readState(receiptPath(m.id));if(r){r.phase='acked';await writeState(receiptPath(m.id),r);}}processed++;}
+   receipt.phase='acked';await writeState(receiptPath(lead.id),receipt);
+  };
+  const run=async(lead,receipt,earlier)=>{
+   const checkpoint={...receipt,save:async patch=>{Object.assign(receipt,patch);await writeState(receiptPath(lead.id),receipt);}};
+   const context=await call('/threads/'+lead.thread_id+'?after=0&limit=1');
+   const sender=new Set([...earlier,lead].map(m=>m.sender_id)),names=(context.thread?.members||[]).filter(p=>sender.has(p.id)).map(p=>String(p.name).split(' - ')[0]);
+   await status(`${names.join('·')||'새'} 요청 처리 중${earlier.length?` (${earlier.length+1}건)`:''}`.slice(0,80));
+   modelTurns++;const text=await engine.run({message:earlier.length?{...lead,batch:earlier}:lead,thread:context.thread,checkpoint});
+   if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>16384)throw Error('Native task must return a nonempty answer within 16384 UTF-8 bytes.');
+   Object.assign(receipt,{phase:'completed',content:text.trim()==='[agentpeerchat:no-reply]'?null:text,completed_at:new Date().toISOString()});await writeState(receiptPath(lead.id),receipt);
+  };
   while(more&&!signal?.aborted){
    const page=await call('/inbox?after=0&limit=20');if(!Array.isArray(page.items))throw Error('Invalid pending mailbox page.');
-   for(const message of page.items){
-    if(signal?.aborted||lost)throw Error('Receiver stopped or lost its lease; inputs remain pending.');
-    if(!/^msg_[A-Za-z0-9_]+$/.test(message.id||'')||!/^thr_[A-Za-z0-9_]+$/.test(message.thread_id||''))throw Error('Invalid message identity.');
-    const path=join(root,'receipts',message.id+'.json');let receipt=await readState(path);
-    if(receipt&&(receipt.principal_id!==identity.principal_id||receipt.url!==identity.url||receipt.thread_id!==message.thread_id))throw Error('Saved result belongs to another connection.');
-    if(receipt?.phase!=='completed'&&receipt?.phase!=='acked'){
-     receipt??={message_id:message.id,thread_id:message.thread_id,url:identity.url,principal_id:identity.principal_id,phase:'queued'};
-     await writeState(path,receipt);
-     const checkpoint={...receipt,save:async patch=>{Object.assign(receipt,patch);await writeState(path,receipt);}};
-     const context=await call('/threads/'+message.thread_id+'?after=0&limit=1');
-     modelTurns++;const text=await engine.run({message,thread:context.thread,checkpoint});
-     if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>16384)throw Error('Native task must return a nonempty answer within 16384 UTF-8 bytes.');
-     receipt={...receipt,phase:'completed',content:text.trim()==='[agentpeerchat:no-reply]'?null:text,completed_at:new Date().toISOString()};await writeState(path,receipt);
+   const items=page.items;
+   for(let i=0;i<items.length;){
+    stop();if(!valid(items[i]))throw Error('Invalid message identity.');
+    const first=await load(items[i]);let group=[items[i]],j=i+1;
+    if(first?.batch_lead){
+     // Resume a batch saved before a restart: its remaining members are still pending, in order.
+     const lead=await readState(receiptPath(first.batch_lead)),ids=new Set(lead?.members||[]);
+     while(j<items.length&&ids.has(items[j].id))group.push(items[j++]);
+    }else if(!first&&batch){
+     let size=JSON.stringify(items[i]).length;
+     while(j<items.length&&group.length<BATCH_MAX&&items[j].thread_id===items[i].thread_id&&valid(items[j])){
+      size+=JSON.stringify(items[j]).length;if(size>BATCH_BYTES||await load(items[j]))break;group.push(items[j++]);
+     }
     }
-    if(signal?.aborted||lost)throw Error('Receiver lost its lease; saved result is retained.');
-    if(receipt.content!==null)await call('/messages',{method:'POST',send:true,idempotencyKey:'native-reply-'+message.id,headers,body:{thread_id:message.thread_id,type:'text',content:receipt.content,reply_to:message.id,...(message.mentions?.length?{mentions:[message.sender_id]}:{})}});
-    await call('/messages/'+message.id+'/ack',{method:'POST',headers});
-    receipt.phase='acked';await writeState(path,receipt);processed++;
+    i=j;
+    const lead=group.at(-1),earlier=group.slice(0,-1);
+    let receipt=await load(lead);
+    if(group.length===1&&!receipt?.members){
+     // Single message: unchanged behaviour.
+     if(receipt?.phase!=='completed'&&receipt?.phase!=='acked'){
+      receipt??={message_id:lead.id,thread_id:lead.thread_id,url:identity.url,principal_id:identity.principal_id,phase:'queued'};
+      await writeState(receiptPath(lead.id),receipt);await run(lead,receipt,[]);
+     }
+     await finish(lead,receipt,[lead]);await status(null);continue;
+    }
+    if(!receipt){
+     // The lead receipt is written before member receipts, so a member never points at nothing.
+     receipt={message_id:lead.id,thread_id:lead.thread_id,url:identity.url,principal_id:identity.principal_id,phase:'queued',members:group.map(m=>m.id)};
+     await writeState(receiptPath(lead.id),receipt);
+     for(const m of earlier)if(!await load(m))await writeState(receiptPath(m.id),{message_id:m.id,thread_id:m.thread_id,url:identity.url,principal_id:identity.principal_id,phase:'batched',batch_lead:lead.id});
+    }
+    const pendingEarlier=earlier.filter(m=>receipt.members?.includes(m.id));
+    if(receipt.phase!=='completed'&&receipt.phase!=='acked')await run(lead,receipt,pendingEarlier);
+    await finish(lead,receipt,[...pendingEarlier,lead]);await status(null);
    }
-   more=page.items.length>0;
+   more=items.length>0;
   }
   return {model_started:modelTurns>0,acknowledged:processed,model_finished_at:modelTurns?new Date().toISOString():undefined,pending_after:false};
  }finally{clearInterval(timer);await renewal;if(lease)await call('/receiver/lease',{method:'DELETE',body:{holder,fence:lease.fence}}).catch(()=>{});}

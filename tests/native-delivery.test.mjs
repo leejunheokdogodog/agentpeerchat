@@ -50,8 +50,24 @@ test('a reply to a mentioned group task notifies the requester without waking ot
 });
 test('burst inputs remain FIFO; a failed model or oversized output never acknowledges work',async t=>{
  const f=await fixture(t);await f.send('one');await f.send('two');const order=[];
- await drainNative({identity:f.identity,root:f.root,engine:{run:async({message})=>{order.push(message.content);return 'Report '+message.content;},close:async()=>{}}});assert.deepEqual(order,['one','two']);
+ await drainNative({identity:f.identity,root:f.root,batch:false,engine:{run:async({message})=>{order.push(message.content);return 'Report '+message.content;},close:async()=>{}}});assert.deepEqual(order,['one','two']);
  await f.send('three');await assert.rejects(drainNative({identity:f.identity,root:f.root,engine:{run:async()=>{throw Error('Provider down');},close:async()=>{}}}),/Provider down/);assert.equal((await f.call('/inbox',f.b.token.token)).items.length,1);
+});
+test('same-thread bursts run as one turn with one reply, acks every member, and publish a status without message text',async t=>{
+ const f=await fixture(t);await f.send('first secret detail');await f.send('second secret detail');await f.send('third');const runs=[],statuses=[];
+ const request=async(url,options)=>{if(url.endsWith('/agents/status'))statuses.push({method:options.method,body:options.body});return requestJSON(url,options);};
+ const result=await drainNative({identity:f.identity,root:f.root,request,engine:{run:async({message})=>{runs.push({content:message.content,batch:(message.batch||[]).map(m=>m.content)});return 'Covered all three.';},close:async()=>{}}});
+ assert.equal(runs.length,1);assert.equal(runs[0].content,'third');assert.deepEqual(runs[0].batch,['first secret detail','second secret detail']);
+ assert.equal(result.acknowledged,3);assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0);
+ const replies=(await f.call('/inbox',f.a.token.token)).items;assert.equal(replies.length,1);assert.equal(replies[0].content,'Covered all three.');
+ const put=statuses.find(s=>s.method==='PUT');assert.ok(put);assert.match(put.body.text,/3/);assert.doesNotMatch(put.body.text,/secret/);assert.ok(statuses.some(s=>s.method==='DELETE'));
+});
+test('a batch interrupted after the model answered resumes from the lead without rerunning',async t=>{
+ const f=await fixture(t);await f.send('alpha');await f.send('beta');let calls=0,fail=true;const engine={run:async({message})=>{calls++;assert.equal(message.batch.length,1);return 'Both done.';},close:async()=>{}};
+ const request=async(url,options)=>{const r=await requestJSON(url,options);if(url.endsWith('/messages')&&options.send&&fail){fail=false;throw Error('Connection lost after commit');}return r;};
+ await assert.rejects(drainNative({identity:f.identity,root:f.root,engine,request}),/Connection lost/);assert.equal(calls,1);
+ const result=await drainNative({identity:f.identity,root:f.root,engine});assert.equal(calls,1);assert.equal(result.acknowledged,2);
+ assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0);assert.equal((await f.call('/inbox',f.a.token.token)).items.length,1);
 });
 test('direct send is mailbox-backed, authenticated, deduplicated, and survives a failed endpoint',async t=>{
  const f=await fixture(t);let wakes=0;const probe=await import('node:net');const socket=probe.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
