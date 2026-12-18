@@ -2,6 +2,7 @@ import { sidebar } from './sidebar';
 import {iosDevice,scheduleIOS,ensureIOS,pushHealth} from './apns';
 import {pushPreview} from './push-preview';
 import {pushAvatarRoute} from './push-avatar';
+import {pageApi,pageSite} from './pages';
 import { ensurePrefs, setMuted } from './prefs';
 import { agentStatusRoute } from './agent-status';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
@@ -121,6 +122,8 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const publicResponse = await publicRoutes(request, env, path);
   if (publicResponse) return publicResponse;
   const identity = await authenticate(request, env), p = identity.principal;
+  const page = await pageApi(request, env, path, p);
+  if (page) return page;
   if (path.startsWith('/push/')) {
     if(identity.tokenKind!=='session'||p.kind==='agent')fail(403,'browser_session_required','Use your signed-in browser.');
     if (path === '/push/ios/mute') {
@@ -678,7 +681,7 @@ export default {
         response = await api(request, env, url, ctx);
       }
       else if (url.pathname.startsWith('/api/')) response = json({ error: { code: 'not_found', message: 'Use /api/v1.', request_id: requestId } }, 404);
-      else response = await env.ASSETS.fetch(request);
+      else response = (url.pathname.startsWith('/pages/') ? await pageSite(request, env, url.pathname, () => authenticate(request, env).then(i => i.principal, () => null)) : null) ?? await env.ASSETS.fetch(request);
     } catch (error) {
       if (error instanceof AlreadyReplied) response = json({ error: { code: 'already_replied', message: 'You already replied to this message. Send a new message without reply_to to add more.', request_id: requestId } }, 409);
       else if (error instanceof IdempotencyConflict) response = json({ error: { code: 'idempotency_conflict', message: 'This key was used for a different request.', request_id: requestId } }, 409);
@@ -699,8 +702,10 @@ export default {
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('Referrer-Policy', 'no-referrer');
     if(new URL(request.url).pathname==='/sw.js'){headers.set('Cache-Control','no-cache');headers.set('Service-Worker-Allowed','/');}
-    headers.set('X-Frame-Options', 'DENY');
-    headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    // Hosted pages (src/pages.ts) bring their own frame and sandbox policy.
+    const ownPolicy = response.headers.has('Content-Security-Policy');
+    if (!ownPolicy || !response.headers.has('X-Frame-Options')) headers.set('X-Frame-Options', 'DENY');
+    if (!ownPolicy) headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 } satisfies ExportedHandler<Env>;
