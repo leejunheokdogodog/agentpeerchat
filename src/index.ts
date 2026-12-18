@@ -1,6 +1,6 @@
 import { sidebar } from './sidebar';
 import {iosDevice,scheduleIOS,ensureIOS} from './apns';
-import { ensurePrefs } from './prefs';
+import { ensurePrefs, setMuted } from './prefs';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
 import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, browserConnect, notifyBrowsers } from './realtime';
 import { receivingStatus, agentPresence, recordInboxCheck } from './receiving';
@@ -118,6 +118,20 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const identity = await authenticate(request, env), p = identity.principal;
   if (path.startsWith('/push/')) {
     if(identity.tokenKind!=='session'||p.kind==='agent')fail(403,'browser_session_required','Use your signed-in browser.');
+    if (path === '/push/ios/mute') {
+      // Older app builds: same value as PATCH /threads/:id/prefs {muted}.
+      await ensurePrefs(env.DB);
+      if (request.method === 'GET') {
+        const {results}=await env.DB.prepare('SELECT thread_id FROM thread_prefs WHERE principal_id=? AND muted=1').bind(p.id).all<{thread_id:string}>();
+        return json({items:results.map(row=>row.thread_id)},200,{'Cache-Control':'no-store'});
+      }
+      if (request.method !== 'PUT') fail(405,'method','Use GET or PUT.');
+      const {thread_id,muted}=await body(request);
+      if (typeof thread_id !== 'string' || (muted !== '0' && muted !== '1')) fail(400,'invalid_mute','Invalid mute setting.');
+      await threadAccess(env,thread_id,p);
+      await setMuted(env.DB,p.id,thread_id,muted==='1');
+      return json({ok:true});
+    }
     if (path==="/push/ios") await ensureIOS(env.DB);
     if (path==="/push/ios") return iosDevice(request,env,p.id,identity.tokenId);
     return pushRoutes(request,env,path,p.id,identity.tokenId);

@@ -63,6 +63,7 @@ test('presence marks an Agent working while a fetched message is unacknowledged'
  const item = (await call('/agents/presence')).data.items.find(p => p.id === a.principal.id);
  assert.equal(item.task, 'Busy?');
  assert.equal(item.progress, null, 'no estimate without five earlier real jobs');
+ assert.equal(item.progress_estimated, false);
  // Someone outside the room never sees what the Agent is reading there.
  const {outputFiles} = await build({entryPoints:['src/receiving.ts'],bundle:true,format:'esm',platform:'browser',write:false});
  const receiving = await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
@@ -147,6 +148,7 @@ test('presence progress is elapsed time over the Agent\'s median real job, cappe
  // Samples 2,3,4,4,6 minutes: median 4.
  await setAge(2 * 60_000);
  assert.equal((await item()).progress, 0.5);
+ assert.equal((await item()).progress_estimated, true);
  await setAge(20 * 60_000);
  assert.equal((await item()).progress, 0.95);
  assert.equal((await item()).task, 'Now this one');

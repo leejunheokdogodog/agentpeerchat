@@ -68,7 +68,7 @@ test('a muted room skips the device but another room still alerts', async()=>{
   const {SQLiteDatabase}=await import('../server/sqlite.mjs');
   const db=new SQLiteDatabase(':memory:');
   try {
-    await db.exec("CREATE TABLE ios_devices(device TEXT,principal_id TEXT,token_id TEXT,updated_at TEXT); CREATE TABLE thread_prefs(principal_id TEXT,thread_id TEXT,muted INTEGER); INSERT INTO ios_devices VALUES('abc','me','t','now'); INSERT INTO thread_prefs VALUES('me','quiet',1),('me','other',0);");
+    await db.exec("CREATE TABLE ios_devices(device TEXT,principal_id TEXT,token_id TEXT,updated_at TEXT); CREATE TABLE thread_prefs(principal_id TEXT,thread_id TEXT,muted INTEGER,updated_at TEXT); INSERT INTO ios_devices VALUES('abc','me','t','now'); INSERT INTO thread_prefs VALUES('me','quiet',1,'now'),('me','other',0,'now');");
     const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
     const env={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'mute',APNS_TEAM:'test',APNS_TOPIC:'test.app',
       DB:{batch:async(list)=>{for(const s of list)await s.run();return []},prepare(sql){return sql.includes('FROM tokens') ? {bind(){return this},first:async()=>true} : db.prepare(sql)}}};
@@ -77,5 +77,26 @@ test('a muted room skips the device but another room still alerts', async()=>{
     await notifyIOS(env,['me'],'quiet',send);
     await notifyIOS(env,['me'],'other',send);
     assert.deepEqual(hits,['other']);
+    await db.prepare("UPDATE thread_prefs SET muted=0 WHERE thread_id='quiet'").run();
+    await notifyIOS(env,['me'],'quiet',send);
+    assert.deepEqual(hits,['other','quiet'],'unmuting brings the alert back');
+  } finally {db.close()}
+});
+
+test('iOS mutes saved by #42 move into thread_prefs once and never undo a later unmute', async()=>{
+  const {SQLiteDatabase}=await import('../server/sqlite.mjs');
+  const {outputFiles}=await build({entryPoints:['src/prefs.ts'],bundle:true,write:false,format:'esm'});
+  const {moveOldMutes}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+  const db=new SQLiteDatabase(':memory:');
+  try {
+    await moveOldMutes(db).catch(()=>assert.fail('no old table is fine'));
+    await db.exec("CREATE TABLE thread_prefs(principal_id TEXT,thread_id TEXT,pinned_at TEXT,muted INTEGER NOT NULL DEFAULT 0,archived_at TEXT,read_seq INTEGER,updated_at TEXT NOT NULL,PRIMARY KEY(principal_id,thread_id)); CREATE TABLE ios_muted_threads(principal_id TEXT,thread_id TEXT,PRIMARY KEY(principal_id,thread_id)); INSERT INTO thread_prefs VALUES('me','pinned','then',0,NULL,7,'then'); INSERT INTO ios_muted_threads VALUES('me','pinned'),('me','new');");
+    await moveOldMutes(db);
+    const rows=async()=>(await db.prepare('SELECT thread_id,muted,pinned_at,read_seq FROM thread_prefs ORDER BY thread_id').all()).results;
+    assert.deepEqual(await rows(),[{thread_id:'new',muted:1,pinned_at:null,read_seq:null},{thread_id:'pinned',muted:1,pinned_at:'then',read_seq:7}]);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM ios_muted_threads').first()).n,0);
+    await db.prepare("UPDATE thread_prefs SET muted=0 WHERE thread_id='new'").run();
+    await moveOldMutes(db);
+    assert.equal((await rows())[0].muted,0);
   } finally {db.close()}
 });

@@ -48,3 +48,19 @@ test('push payloads are encrypted, target valid recipient sessions, and expired 
  await push.notifyPush({DB:db},[identity.id],'thr_private',origin,async()=>new Response('',{status:410}));assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').first()).n,0);
  assert.equal((await api('/push/subscriptions',browser(sub))).status,201);await api('/session',browser(undefined,'DELETE'));assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').first()).n,0);assert.equal((await api('/push/key',browser())).status,401);
 });
+
+test('the older iOS mute API and room prefs are one setting, and both silence web push',async()=>{
+ cookie=(await api('/session',{key:null,body:{access_key:owner},headers:{Origin:origin}})).headers.get('set-cookie').split(';')[0];
+ const sub=await subscription('https://fcm.googleapis.com/fcm/send/mute-device');assert.equal((await api('/push/subscriptions',browser({...sub,mode:'all'}))).status,201);
+ const thread=(await(await api('/threads',{body:{title:'Mute',members:[agent.principal.id]}})).json()).thread.id;const identity=(await(await api('/me')).json()).principal;
+ const count=async()=>{let n=0;await push.notifyPush({DB:db},[identity.id],thread,origin,async(url)=>{if(url.endsWith('/mute-device'))n++;return new Response('',{status:201});});return n;};
+ const prefs=async()=>(await(await api('/threads?limit=100')).json()).items.find(t=>t.id===thread).prefs.muted;
+ assert.equal(await count(),1);
+ assert.equal((await api('/push/ios/mute',browser({thread_id:thread,muted:'1'},'PUT'))).status,200);
+ assert.equal(await prefs(),true);assert.deepEqual((await(await api('/push/ios/mute',browser(undefined,'GET'))).json()).items,[thread]);assert.equal(await count(),0);
+ assert.equal((await api('/threads/'+thread+'/prefs',{body:{muted:false},method:'PATCH'})).status,200);
+ assert.deepEqual((await(await api('/push/ios/mute',browser(undefined,'GET'))).json()).items,[]);assert.equal(await count(),1);
+ assert.equal((await api('/push/ios/mute',browser({thread_id:thread,muted:'2'},'PUT'))).status,400);
+ assert.equal((await api('/push/ios/mute',browser({thread_id:'thr_missing',muted:'1'},'PUT'))).status,404);
+ assert.equal((await api('/push/ios/mute',{key:agent.token.token,body:{thread_id:thread,muted:'1'},method:'PUT'})).status,403);
+});
