@@ -59,7 +59,7 @@ export async function notifyIOS(env:Env,ids:string[],thread:string,send:typeof f
     const drop=()=>env.DB.prepare('DELETE FROM ios_devices WHERE device=? AND token_id=? AND updated_at=?').bind(row.device,row.token_id,row.updated_at).run();
     if(!await validBrowserKey(env,row.principal_id,row.token_id)){await drop();continue;}
     try{
-      const response=await send('https://'+host+'/3/device/'+row.device,{method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),
+      const response=await send('https://'+host+'/3/device/'+row.device,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(4000),
         headers:{authorization:'bearer '+jwt,'apns-topic':APNS_TOPIC,'apns-push-type':'alert','apns-expiration':'0','content-type':'application/json'},
         body:JSON.stringify({aps:{alert:'새 메시지가 도착했어요.',sound:'default'},thread_id:thread})});
       const reason=response.ok?null:await response.json<{reason?:string}>().then(r=>String(r.reason??'').slice(0,60)||null,()=>null);

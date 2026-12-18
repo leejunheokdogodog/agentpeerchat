@@ -32,7 +32,7 @@ test('decisions-only devices are pushed only for decision requests',async()=>{
 });
 test('push payloads are encrypted, target valid recipient sessions, and expired subscriptions are removed',async()=>{
  const sub=await subscription();assert.equal((await api('/push/subscriptions',browser({...sub,language:'zh'}))).status,201);const identity=(await(await api('/me')).json()).principal;
- const calls=[];await push.notifyPush({DB:db},[identity.id],'thr_private',origin,async(url,options)=>{calls.push({url,options});return new Response('',{status:201});});assert.equal(calls.length,1);const call=calls[0];assert.equal(call.options.redirect,'error');const headers=new Headers(call.options.headers);assert.equal(headers.get('Content-Encoding'),'aes128gcm');assert.match(headers.get('Authorization'),/^vapid /);assert.ok(!Buffer.from(call.options.body).includes(Buffer.from('thr_private')));assert.ok(!JSON.stringify([...headers]).includes(owner));
+ const calls=[];await push.notifyPush({DB:db},[identity.id],'thr_private',origin,async(url,options)=>{calls.push({url,options});return new Response('',{status:201});});assert.equal(calls.length,1);const call=calls[0];assert.equal(call.options.redirect,'manual');const headers=new Headers(call.options.headers);assert.equal(headers.get('Content-Encoding'),'aes128gcm');assert.match(headers.get('Authorization'),/^vapid /);assert.ok(!Buffer.from(call.options.body).includes(Buffer.from('thr_private')));assert.ok(!JSON.stringify([...headers]).includes(owner));
 
  // Independent RFC 8291 decode: proves interoperability rather than checking only ciphertext shape.
  const bytes=new Uint8Array(call.options.body),serverPoint=bytes.slice(21,21+bytes[20]),clientPoint=Buffer.from(sub.keys.p256dh,'base64url');
