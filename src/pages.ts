@@ -40,6 +40,8 @@ function signInPage() {
 // GET /pages/:slug (trusted shell) and /pages/:slug/content (sandboxed upload). Site paths,
 // so the iOS side menu can link to them. Signed-in principals only.
 export async function pageSite(request: Request, env: Env, path: string, viewer: () => Promise<Principal | null>): Promise<Response | null> {
+  // Short alias used by the iOS menu.
+  if (/^\/ideas\/?$/.test(path)) return new Response(null, { status: 302, headers: { Location: '/pages/ideas', 'Cache-Control': 'no-store' } });
   const match = /^\/pages\/([a-z0-9-]+)(\/content)?\/?$/.exec(path);
   if (!match || !PAGE_SLUG.test(match[1])) return null;
   if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
