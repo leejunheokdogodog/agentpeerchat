@@ -111,7 +111,7 @@ html{height:var(--app-height,100dvh);overscroll-behavior:none}body{overscroll-be
 .file-card strong{display:block;font-size:13px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
 .voice-message audio{display:block;width:min(280px,72vw);height:40px}
 .file-card small{display:block;margin-top:2px;font-size:11px;color:#8E8E8E}
-#photo-viewer{border:0;padding:0;margin:0;background:transparent;width:100vw;height:100vh;max-width:100vw;max-height:100vh;display:grid;place-items:center}
+#photo-viewer{border:0;padding:0;margin:0;background:transparent;width:100vw;height:100vh;height:100dvh;max-width:100vw;max-height:100vh;max-height:100dvh;display:grid;place-items:center}
 #photo-viewer::backdrop{background:#000000e0}
 #photo-viewer img{display:block;max-width:min(960px,92vw);max-height:88vh;width:auto;height:auto;object-fit:contain;border-radius:12px}
 .photo-viewer-close{position:fixed;top:16px;right:16px;width:40px;height:40px;border-radius:50%;border:0;background:#ffffff1f;color:#fff;font-size:26px;line-height:1;cursor:pointer}
@@ -174,3 +174,8 @@ body:has(#shell:not([hidden])) .shell{height:100%}
 .usage-banner{position:fixed;z-index:89;bottom:calc(84px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);padding:9px 15px;background:#FDECEC;border:1px solid #F2B8B8;color:#A61B1B;border-radius:8px;font-size:12px;font-weight:600;text-align:center;box-shadow:0 3px 14px #0003;pointer-events:none}
 
 .load-older{display:block;margin:8px auto 12px;}
+/* Phone feel (emilkowalski/skills mobile-native): no gray tap flash or font inflation, fast taps, no text selection when long-pressing controls, and 16px fields on touch so iOS Safari doesn't zoom into them (top-bar pickers keep their size; 16px clips their labels). Zoom itself stays allowed. */
+html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+button,a,[role="button"],summary,label{touch-action:manipulation}
+button,[role="button"]{-webkit-user-select:none;user-select:none}
+@media(pointer:coarse){input:not([type=checkbox]):not([type=radio]):not([type=range]),select:not(.app-topbar select),textarea{font-size:16px!important}}
