@@ -1,5 +1,5 @@
 import { sidebar } from './sidebar';
-import {iosDevice,scheduleIOS,ensureIOS} from './apns';
+import {iosDevice,scheduleIOS,ensureIOS,pushHealth} from './apns';
 import { ensurePrefs, setMuted } from './prefs';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
 import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, browserConnect, notifyBrowsers } from './realtime';
@@ -145,6 +145,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const ownerLoginResponse = await ownerLoginAgent(request, env, path, p, identity.tokenId, identity.tokenKind);
   if (ownerLoginResponse) return ownerLoginResponse;
   const store = new D1MessageStore(env.DB), method = request.method;
+  if (path === '/ios/push-health' && method === 'GET') return json(await pushHealth(env),200,{'Cache-Control':'no-store'});
   if (path === '/ios/sidebar') {
     owner(p);
     await ensureIOS(env.DB);
