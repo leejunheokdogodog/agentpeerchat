@@ -7,16 +7,50 @@ import {readState,writeState} from './native-runtime.mjs';
 // reply, so a burst of feedback is read together instead of answered piecemeal.
 // AGENTPEERCHAT_BATCH=0 restores one turn per message.
 const BATCH_MAX=10,BATCH_BYTES=12000;
+// While a long turn runs, a new owner message, direct message or mention gets one automatic
+// "received, working on <status>" note per room, written by the receiver itself: no model, no
+// tools, no commands. The input stays pending and is answered normally after the turn; the
+// model sees interim_reply_sent so a pure status question is not answered twice.
+// AGENTPEERCHAT_BUSY_ACK=0 disables it.
+const BUSY_AFTER=60000,BUSY_EVERY=20000;
 const valid=m=>/^msg_[A-Za-z0-9_]+$/.test(m.id||'')&&/^thr_[A-Za-z0-9_]+$/.test(m.thread_id||'');
 
 // Each result is fsynced before sending. Retrying a send or ACK never reruns tools.
-export async function drainNative({identity,root,engine,signal=engine.signal,request=requestJSON,batch=process.env.AGENTPEERCHAT_BATCH!=='0'}){
+export async function drainNative({identity,root,engine,signal=engine.signal,request=requestJSON,batch=process.env.AGENTPEERCHAT_BATCH!=='0',busyAck=process.env.AGENTPEERCHAT_BUSY_ACK!=='0',busyAfter=BUSY_AFTER,busyEvery=BUSY_EVERY}){
  const holder=randomUUID();let lease,lost=false,timer,renewal;
  const call=(path,options={})=>request(identity.url.replace(/\/$/,'')+'/api/v1'+path,{token:identity.token,...options});
  const renew=async()=>{const value=await call('/receiver/lease',{method:'POST',body:{holder}});if(!value.acquired||lease&&lease.fence!==value.fence)throw Error('Another receiver owns this identity.');return value;};
  const receiptPath=id=>join(root,'receipts',id+'.json');
  const load=async message=>{const r=await readState(receiptPath(message.id));if(r&&(r.principal_id!==identity.principal_id||r.url!==identity.url||r.thread_id!==message.thread_id))throw Error('Saved result belongs to another connection.');return r;};
  // Presence shows what the Agent is on; never message text, since every viewer sees reported status.
+ const earlyPath=id=>join(root,'early-acks',id+'.json');
+ const members=new Map();
+ const roomOf=async id=>{if(!members.has(id))members.set(id,(await call('/threads/'+id+'?after=0&limit=1')).thread?.members||[]);return members.get(id);};
+ const watchBusy=(current,headers)=>{
+  if(!busyAck)return()=>{};
+  const started=Date.now(),noted=new Set();let stopped=false,active=false;
+  const tick=async()=>{
+   if(stopped||active||lost||Date.now()-started<busyAfter)return;active=true;
+   try{
+    const page=await call('/inbox?after=0&limit=20');
+    for(const m of Array.isArray(page.items)?page.items:[]){
+     if(stopped||lost)break;
+     if(!valid(m)||current.has(m.id)||noted.has(m.thread_id)||m.sender_id===identity.principal_id)continue;
+     if(await readState(earlyPath(m.id))||await readState(receiptPath(m.id)))continue;
+     const room=await roomOf(m.thread_id),owner=room.some(p=>p.id===m.sender_id&&p.kind==='owner');
+     if(!owner&&!m.thread_id.startsWith('thr_dm_')&&!(m.mentions||[]).includes(identity.principal_id))continue;
+     let now='';try{now=(await call('/agents/status')).status?.text||'';}catch{}
+     const content=(now?`지금 「${now}」 작업 중이에요.`:'지금 다른 작업을 처리하는 중이에요.')+' 새 메시지 잘 받았고, 끝나는 대로 이어서 반영할게요. (자동 접수 알림)';
+     noted.add(m.thread_id);
+     await call('/messages',{method:'POST',send:true,idempotencyKey:'native-busy-ack-'+m.id,headers,body:{thread_id:m.thread_id,type:'text',content,reply_to:m.id,mentions:[m.sender_id]}});
+     await writeState(earlyPath(m.id),{message_id:m.id,thread_id:m.thread_id,sent_at:new Date().toISOString()});
+    }
+   }catch{/* A missed note is harmless: the message is still answered after the turn. */}
+   finally{active=false;}
+  };
+  const interval=setInterval(()=>void tick(),busyEvery);
+  return()=>{stopped=true;clearInterval(interval);};
+ };
  const status=async text=>{try{await call('/agents/status',text?{method:'PUT',body:{text,ttl_minutes:30}}:{method:'DELETE'});}catch{}};
  try{
   lease=await renew();
@@ -41,7 +75,10 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
    const context=await call('/threads/'+lead.thread_id+'?after=0&limit=1');
    const sender=new Set([...earlier,lead].map(m=>m.sender_id)),names=(context.thread?.members||[]).filter(p=>sender.has(p.id)).map(p=>String(p.name).split(' - ')[0]);
    await status(`${names.join('·')||'새'} 요청 처리 중${earlier.length?` (${earlier.length+1}건)`:''}`.slice(0,80));
-   modelTurns++;const text=await engine.run({message:earlier.length?{...lead,batch:earlier}:lead,thread:context.thread,checkpoint});
+   const mark=async m=>(await readState(earlyPath(m.id)))?{...m,interim_reply_sent:true}:m;
+   const leadIn=await mark(lead),earlierIn=await Promise.all(earlier.map(mark));
+   const stopWatch=watchBusy(new Set([...earlier,lead].map(m=>m.id)),{'X-AgentPeerChat-Receiver':lease.fence});
+   let text;try{modelTurns++;text=await engine.run({message:earlierIn.length?{...leadIn,batch:earlierIn}:leadIn,thread:context.thread,checkpoint});}finally{stopWatch();}
    if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>16384)throw Error('Native task must return a nonempty answer within 16384 UTF-8 bytes.');
    Object.assign(receipt,{phase:'completed',content:text.trim()==='[agentpeerchat:no-reply]'?null:text,completed_at:new Date().toISOString()});await writeState(receiptPath(lead.id),receipt);
   };

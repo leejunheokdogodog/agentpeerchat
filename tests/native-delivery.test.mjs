@@ -69,6 +69,29 @@ test('a batch interrupted after the model answered resumes from the lead without
  const result=await drainNative({identity:f.identity,root:f.root,engine});assert.equal(calls,1);assert.equal(result.acknowledged,2);
  assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0);assert.equal((await f.call('/inbox',f.a.token.token)).items.length,1);
 });
+test('a long turn gets one receiver-written received note per room for owner messages, and the model sees it later',async t=>{
+ const f=await fixture(t);await f.send('long job');const seen=[];let notes;
+ const engine={run:async({message})=>{
+  seen.push([...(message.batch||[]),message].map(m=>({content:m.content,interim:!!m.interim_reply_sent})));
+  if(seen.length===1){
+   await f.call('/agents/status',f.b.token.token,{text:'빌드 검증',ttl_minutes:5},{method:'PUT'});
+   const thread=(await f.call('/threads',f.owner.access_key,{title:'Room',members:[f.a.principal.id,f.b.principal.id]})).thread;
+   await f.call('/messages',f.a.token.token,{thread_id:thread.id,type:'text',content:'agent chatter without a mention'},{send:true});
+   await f.call('/messages',f.owner.access_key,{to:[f.b.principal.id],type:'text',content:'지금 뭐해?'},{send:true});
+   await f.call('/messages',f.owner.access_key,{to:[f.b.principal.id],type:'text',content:'그리고 이것도 해줘'},{send:true});
+   for(let i=0;i<100&&!(notes=(await f.call('/inbox',f.owner.access_key)).items.filter(m=>/자동 접수/.test(m.content))).length;i++)await new Promise(r=>setTimeout(r,20));
+   await new Promise(r=>setTimeout(r,150));
+  }
+  return 'done';},close:async()=>{}};
+ await drainNative({identity:f.identity,root:f.root,engine,busyAfter:10,busyEvery:15});
+ notes=(await f.call('/inbox',f.owner.access_key)).items.filter(m=>/자동 접수/.test(m.content));
+ assert.equal(notes.length,1);assert.match(notes[0].content,/「빌드 검증」/);assert.deepEqual(notes[0].mentions,[f.owner.principal.id]);
+ const later=seen.flat().filter(m=>m.content!=='long job');
+ assert.ok(later.some(m=>m.content==='지금 뭐해?'&&m.interim),'the noted message is marked for the model');
+ assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0,'everything is still answered and acknowledged');
+ // The group chatter (no mention, not from the owner) never received a note.
+ assert.ok(!notes.some(m=>m.thread_id!==notes[0].thread_id));
+});
 test('direct send is mailbox-backed, authenticated, deduplicated, and survives a failed endpoint',async t=>{
  const f=await fixture(t);let wakes=0;const probe=await import('node:net');const socket=probe.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
  const endpoint='http://127.0.0.1:'+port+'/agentpeerchat/direct';
