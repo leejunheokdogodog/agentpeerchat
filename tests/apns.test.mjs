@@ -4,7 +4,7 @@ import {build} from 'esbuild';
 import {generateKeyPairSync,verify} from 'node:crypto';
 const {outputFiles}=await build({entryPoints:['src/apns.ts'],bundle:true,write:false,format:'esm'});
 const {notifyIOS}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
-test('APNs signs alerts, excludes message content, removes invalid and expired sessions',async()=>{
+test('APNs signs alerts, uses a generic alert without a preview, removes invalid and expired sessions',async()=>{
  const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const device='ab'.repeat(32);
  let active=true,drops=0,calls=0;
@@ -16,7 +16,7 @@ test('APNs signs alerts, excludes message content, removes invalid and expired s
    const [header,payload,sig]=options.headers.authorization.slice(7).split('.');
    assert.equal(JSON.parse(Buffer.from(payload,'base64url')).iss,'test');
    assert.ok(verify('sha256',Buffer.from(header+'.'+payload),{key:publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(sig,'base64url')));
-   assert.deepEqual(JSON.parse(options.body),{aps:{alert:'새 메시지가 도착했어요.',sound:'default'},thread_id:'room'});
+   assert.deepEqual(JSON.parse(options.body),{aps:{alert:'새 메시지가 도착했어요.',sound:'default','thread-id':'room'},thread_id:'room'});
    calls++;
    return new Response(null,{status:410});
  };
@@ -128,4 +128,24 @@ test('push health shows device count and recent APNs outcomes without tokens', a
 test('Worker outbound fetches never use redirect:error (Workers rejects it without a compat flag)',async()=>{
  const {readFile,readdir}=await import('node:fs/promises');
  for(const f of await readdir('src'))if(f.endsWith('.ts'))assert.doesNotMatch(await readFile('src/'+f,'utf8'),/redirect\s*:\s*['"]error['"]/,f);
+});
+
+test('push preview shows sender, room and plain-text message start',async()=>{
+ const {outputFiles}=await build({entryPoints:['src/push-preview.ts'],bundle:true,write:false,format:'esm'});
+ const m=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+ assert.equal(m.plainText('**PR #39** 머지 완료\n- `npm test` 통과\n> [링크](https://x.y)'),'PR #39 머지 완료 npm test 통과 링크');
+ assert.equal(m.plainText('snake_case_name 그대로'),'snake_case_name 그대로');
+ assert.equal(m.previewBody('artifact',{media:'image',caption:'*여기*'}),'사진 · 여기');
+ assert.equal(m.previewBody('artifact',{media:'file',content_type:'audio/mp4',name:'voice.m4a'}),'음성 메시지');
+ assert.equal(m.previewBody('json',{a:1}),'');
+ const long='가'.repeat(300);const env={DB:{prepare:()=>({bind(){return this},first:async()=>({title:'독고독 AI 단톡방'})})}};
+ const group=await m.pushPreview(env,'thr_abc','몽피',  'text',long);assert.equal(group.title,'몽피 · 독고독 AI 단톡방');assert.equal([...group.body].length,120);assert.ok(group.body.endsWith('…'));
+ const direct=await m.pushPreview({DB:{prepare(){throw Error('no lookup for direct rooms')}}},'thr_dm_x','번개맨','text','안녕');assert.deepEqual(direct,{title:'번개맨',body:'안녕'});
+});
+test('APNs sends the preview as a titled alert',async()=>{
+ const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});let body;
+ const env={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'k',APNS_TEAM:'t',APNS_TOPIC:'a.b',
+  DB:{batch:async()=>[],prepare(){return {bind(){return this},first:async()=>true,all:async()=>({results:[{device:'cd'.repeat(32),principal_id:'owner',token_id:'t',updated_at:'x'}]}),run(){}}}}};
+ await notifyIOS(env,['owner'],'room',async(url,o)=>{body=JSON.parse(o.body);return new Response(null,{status:200});},{title:'몽피',body:'안녕하세요'});
+ assert.deepEqual(body.aps.alert,{title:'몽피',body:'안녕하세요'});assert.equal(body.aps['thread-id'],'room');
 });
