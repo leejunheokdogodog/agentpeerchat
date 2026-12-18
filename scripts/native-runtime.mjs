@@ -17,7 +17,7 @@ class Lines {
   this.timeout=timeout;this.waiters=new Map();this.listeners=new Set();this.seq=0;this.closed=false;
   this.child=spawn(argv[0],argv.slice(1),{cwd,env,stdio:['pipe','pipe','pipe']});this.child.stderr.resume();this.child.stdin.on('error',()=>{});
   this.lines=createInterface({input:this.child.stdout});
-  this.lines.on('line',line=>{if(Buffer.byteLength(line)>8*1024*1024)return this.close();let m;try{m=JSON.parse(line);}catch{return;}
+  this.lines.on('line',line=>{if(Buffer.byteLength(line)>64*1024*1024)return this.close();let m;try{m=JSON.parse(line);}catch{return;}
    if(m.id!==undefined&&this.waiters.has(m.id)&&!m.method){const w=this.waiters.get(m.id);this.waiters.delete(m.id);clearTimeout(w.timer);m.error?w.reject(Error('Native '+w.method+' RPC rejected ('+m.error.code+').')):w.resolve(m.result);}
    else for(const listener of this.listeners)listener(m);
   });

@@ -26,7 +26,8 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
  const earlyPath=id=>join(root,'early-acks',id+'.json');
  const members=new Map();
  const roomOf=async id=>{if(!members.has(id))members.set(id,(await call('/threads/'+id+'?after=0&limit=1')).thread?.members||[]);return members.get(id);};
- const watchBusy=(current,headers)=>{
+ const isNote=m=>String(m.idempotency_key||'').startsWith('native-busy-ack-');
+ const watchBusy=(current,headers,thread)=>{
   if(!busyAck)return()=>{};
   const started=Date.now(),noted=new Set();let stopped=false,active=false;
   const tick=async()=>{
@@ -38,8 +39,13 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
      if(!valid(m)||current.has(m.id)||noted.has(m.thread_id)||m.sender_id===identity.principal_id)continue;
      if(await readState(earlyPath(m.id))||await readState(receiptPath(m.id)))continue;
      const room=await roomOf(m.thread_id),owner=room.some(p=>p.id===m.sender_id&&p.kind==='owner');
-     if(!owner&&!m.thread_id.startsWith('thr_dm_')&&!(m.mentions||[]).includes(identity.principal_id))continue;
-     let now='';try{now=(await call('/agents/status')).status?.text||'';}catch{}
+     if(isNote(m))continue;
+     const human=room.some(p=>p.id===m.sender_id&&p.kind!=='agent');
+     // Agents only get a note for a direct mention or DM; another agent's note never triggers one.
+     if(!owner&&!(m.thread_id.startsWith('thr_dm_')&&human)&&!(m.mentions||[]).includes(identity.principal_id))continue;
+     if(!human&&m.reply_to&&!(m.mentions||[]).includes(identity.principal_id))continue;
+     // The work summary is shown only in the room the work belongs to.
+     let now='';if(m.thread_id===thread)try{now=(await call('/agents/status')).status?.text||'';}catch{}
      const content=(now?`지금 「${now}」 작업 중이에요.`:'지금 다른 작업을 처리하는 중이에요.')+' 새 메시지 잘 받았고, 끝나는 대로 이어서 반영할게요. (자동 접수 알림)';
      noted.add(m.thread_id);
      await call('/messages',{method:'POST',send:true,idempotencyKey:'native-busy-ack-'+m.id,headers,body:{thread_id:m.thread_id,type:'text',content,reply_to:m.id,mentions:[m.sender_id]}});
@@ -77,15 +83,18 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
    await status(`${names.join('·')||'새'} 요청 처리 중${earlier.length?` (${earlier.length+1}건)`:''}`.slice(0,80));
    const mark=async m=>(await readState(earlyPath(m.id)))?{...m,interim_reply_sent:true}:m;
    const leadIn=await mark(lead),earlierIn=await Promise.all(earlier.map(mark));
-   const stopWatch=watchBusy(new Set([...earlier,lead].map(m=>m.id)),{'X-AgentPeerChat-Receiver':lease.fence});
+   const stopWatch=watchBusy(new Set([...earlier,lead].map(m=>m.id)),{'X-AgentPeerChat-Receiver':lease.fence},lead.thread_id);
    let text;try{modelTurns++;text=await engine.run({message:earlierIn.length?{...leadIn,batch:earlierIn}:leadIn,thread:context.thread,checkpoint});}finally{stopWatch();}
    if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>16384)throw Error('Native task must return a nonempty answer within 16384 UTF-8 bytes.');
    Object.assign(receipt,{phase:'completed',content:text.trim()==='[agentpeerchat:no-reply]'?null:text,completed_at:new Date().toISOString()});await writeState(receiptPath(lead.id),receipt);
   };
   while(more&&!signal?.aborted){
    const page=await call('/inbox?after=0&limit=20');if(!Array.isArray(page.items))throw Error('Invalid pending mailbox page.');
-   const items=page.items;
-   if(!items.every(valid))throw Error('Invalid message identity.');
+   if(!page.items.every(valid))throw Error('Invalid message identity.');
+   // Another receiver's automatic received note is informational: confirm it without a model turn.
+   const items=[];
+   for(const m of page.items){if(isNote(m)&&!await load(m)){stop();await call('/messages/'+m.id+'/ack',{method:'POST',headers});processed++;}else items.push(m);}
+   if(!items.length){more=page.items.length>0;continue;}
    // Restore the whole queued group even if the process stopped between receipt writes.
    const queued=new Map();
    for(const item of items){
