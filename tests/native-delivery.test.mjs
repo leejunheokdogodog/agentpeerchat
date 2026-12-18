@@ -85,12 +85,34 @@ test('a long turn gets one receiver-written received note per room for owner mes
   return 'done';},close:async()=>{}};
  await drainNative({identity:f.identity,root:f.root,engine,busyAfter:10,busyEvery:15});
  notes=(await f.call('/inbox',f.owner.access_key)).items.filter(m=>/자동 접수/.test(m.content));
- assert.equal(notes.length,1);assert.match(notes[0].content,/「빌드 검증」/);assert.deepEqual(notes[0].mentions,[f.owner.principal.id]);
+ assert.equal(notes.length,1);assert.match(notes[0].content,/다른 작업을 처리하는 중/);assert.deepEqual(notes[0].mentions,[f.owner.principal.id]);
  const later=seen.flat().filter(m=>m.content!=='long job');
  assert.ok(later.some(m=>m.content==='지금 뭐해?'&&m.interim),'the noted message is marked for the model');
  assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0,'everything is still answered and acknowledged');
  // The group chatter (no mention, not from the owner) never received a note.
  assert.ok(!notes.some(m=>m.thread_id!==notes[0].thread_id));
+});
+test('received notes: hidden status for other rooms, no ping-pong, and a failed turn keeps the input with a single note',async t=>{
+ const f=await fixture(t);await f.send('long job');let runs=0,fail=true;
+ const engine={run:async({message})=>{runs++;
+  if(runs===1){
+   await f.call('/agents/status',f.b.token.token,{text:'비공개 작업명',ttl_minutes:5},{method:'PUT'});
+   await f.call('/messages',f.owner.access_key,{to:[f.b.principal.id],type:'text',content:'상태 알려줘'},{send:true});
+   // Another agent's automatic note in a DM must not trigger a note back.
+   await f.call('/messages',f.a.token.token,{to:[f.b.principal.id],type:'text',content:'지금 다른 작업 중이에요. (자동 접수 알림)'},{send:true,idempotencyKey:'native-busy-ack-msg_other'});
+   for(let i=0;i<100&&!(await f.call('/inbox',f.owner.access_key)).items.some(m=>/자동 접수/.test(m.content));i++)await new Promise(r=>setTimeout(r,20));
+   await new Promise(r=>setTimeout(r,120));
+   if(fail){fail=false;throw Error('Provider down');}
+  }
+  return 'done';},close:async()=>{}};
+ await assert.rejects(drainNative({identity:f.identity,root:f.root,engine,busyAfter:10,busyEvery:15}),/Provider down/);
+ const notes=()=>f.call('/inbox',f.owner.access_key).then(r=>r.items.filter(m=>/자동 접수/.test(m.content)));
+ let mine=await notes();assert.equal(mine.length,1);assert.doesNotMatch(mine[0].content,/비공개 작업명/,'status from another room stays hidden');
+ assert.ok((await f.call('/inbox',f.b.token.token)).items.some(m=>m.content==='상태 알려줘'),'the input survives the failed turn');
+ assert.equal((await f.call('/inbox',f.a.token.token)).items.filter(m=>/자동 접수/.test(m.content)).length,0,'no note back to the other agent');
+ await drainNative({identity:f.identity,root:f.root,engine,busyAfter:10,busyEvery:15});
+ assert.equal((await notes()).length,1,'retry never sends a second note');
+ assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0);
 });
 test('direct send is mailbox-backed, authenticated, deduplicated, and survives a failed endpoint',async t=>{
  const f=await fixture(t);let wakes=0;const probe=await import('node:net');const socket=probe.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
