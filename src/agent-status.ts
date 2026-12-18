@@ -20,7 +20,12 @@ export async function agentStatusRoute(request: Request, env: Env, p: Principal)
     await env.DB.prepare('DELETE FROM agent_status WHERE principal_id = ?').bind(p.id).run();
     return { status: null };
   }
-  if (request.method !== 'PUT') fail(405, 'method', 'Use PUT or DELETE.');
+  if (request.method === 'GET') {
+    const row = await env.DB.prepare('SELECT text, progress, updated_at, expires_at FROM agent_status WHERE principal_id = ? AND expires_at > ?')
+      .bind(p.id, new Date().toISOString()).first();
+    return { status: row ?? null };
+  }
+  if (request.method !== 'PUT') fail(405, 'method', 'Use GET, PUT or DELETE.');
   const b = await body(request);
   const text = typeof b.text === 'string' ? b.text.replace(/\s+/g, ' ').trim() : '';
   if (!text || [...text].length > 80 || /[\u0000-\u001f\u007f]/.test(text)) fail(400, 'invalid_text', 'Status text must be 1-80 characters.');
