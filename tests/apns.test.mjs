@@ -125,3 +125,7 @@ test('push health shows device count and recent APNs outcomes without tokens', a
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM ios_push_log').first()).n,20);
   } finally {db.close()}
 });
+test('Worker outbound fetches never use redirect:error (Workers rejects it without a compat flag)',async()=>{
+ const {readFile,readdir}=await import('node:fs/promises');
+ for(const f of await readdir('src'))if(f.endsWith('.ts'))assert.doesNotMatch(await readFile('src/'+f,'utf8'),/redirect\s*:\s*['"]error['"]/,f);
+});
