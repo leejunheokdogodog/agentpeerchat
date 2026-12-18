@@ -2,6 +2,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {requestJSON} from './client-transport.mjs';
 import {readState,writeState} from './native-runtime.mjs';
+import {jobImageDir,extractImages,uploadImages,removeJobImageDir} from './reply-images.mjs';
 
 // Consecutive pending messages in one room become a single turn (oldest first) with one
 // reply, so a burst of feedback is read together instead of answered piecemeal.
@@ -76,10 +77,13 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
     receipt.recipients=[...new Set(members.filter(m=>m.mentions?.length).map(m=>m.sender_id))];
     await writeState(receiptPath(lead.id),receipt);
    }
+   // Images the model attached go first, each keyed by job and position so a retry cannot repeat one.
+   if(receipt.images?.length)await uploadImages(call,{threadId:lead.thread_id,leadId:lead.id,images:receipt.images,headers});
    if(receipt.content!==null)await call('/messages',{method:'POST',send:true,idempotencyKey:'native-reply-'+lead.id,headers,body:{thread_id:lead.thread_id,type:'text',content:receipt.content,reply_to:lead.id,...(receipt.recipients.length?{mentions:receipt.recipients}:{})}});
    // Earlier members first; the lead (which holds the result) is acknowledged last.
    for(const m of members){await call('/messages/'+m.id+'/ack',{method:'POST',headers});if(m.id!==lead.id){const r=await readState(receiptPath(m.id));if(r){r.phase='acked';await writeState(receiptPath(m.id),r);}}processed++;}
    receipt.phase='acked';await writeState(receiptPath(lead.id),receipt);
+   await removeJobImageDir(receipt.image_dir);
   };
   const run=async(lead,receipt,earlier)=>{
    const checkpoint={...receipt,save:async patch=>{Object.assign(receipt,patch);await writeState(receiptPath(lead.id),receipt);}};
@@ -89,9 +93,12 @@ export async function drainNative({identity,root,engine,signal=engine.signal,req
    const mark=async m=>(await readState(earlyPath(m.id)))?{...m,interim_reply_sent:true}:m;
    const leadIn=await mark(lead),earlierIn=await Promise.all(earlier.map(mark));
    const stopWatch=watchBusy(new Set([...earlier,lead].map(m=>m.id)),{'X-AgentPeerChat-Receiver':lease.fence},lead.thread_id,lead.id);
-   let text;try{modelTurns++;text=await engine.run({message:earlierIn.length?{...leadIn,batch:earlierIn}:leadIn,thread:context.thread,checkpoint});}finally{stopWatch();}
+   const imageDir=await jobImageDir(identity.principal_id,lead.id).catch(()=>null);
+   let text;try{modelTurns++;text=await engine.run({message:earlierIn.length?{...leadIn,batch:earlierIn}:leadIn,thread:context.thread,checkpoint,imageDir});}finally{stopWatch();}
    if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>16384)throw Error('Native task must return a nonempty answer within 16384 UTF-8 bytes.');
-   Object.assign(receipt,{phase:'completed',content:text.trim()==='[agentpeerchat:no-reply]'?null:text,completed_at:new Date().toISOString()});await writeState(receiptPath(lead.id),receipt);
+   const silent=text.trim()==='[agentpeerchat:no-reply]';
+   const {text:body,images}=silent?{text:'',images:[]}:await extractImages(text,imageDir);
+   Object.assign(receipt,{phase:'completed',content:silent||(!body&&images.length)?null:body||text,images,image_dir:imageDir,completed_at:new Date().toISOString()});await writeState(receiptPath(lead.id),receipt);
   };
   while(more&&!signal?.aborted){
    const page=await call('/inbox?after=0&limit=20');if(!Array.isArray(page.items))throw Error('Invalid pending mailbox page.');
