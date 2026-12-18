@@ -103,6 +103,9 @@ test('received notes: hidden status for other rooms, no ping-pong, and a failed 
    for(let i=0;i<100&&!(await f.call('/inbox',f.owner.access_key)).items.some(m=>/자동 접수/.test(m.content));i++)await new Promise(r=>setTimeout(r,20));
    await new Promise(r=>setTimeout(r,120));
    if(fail){fail=false;throw Error('Provider down');}
+   // Same job after the restart: a new message in the same room gets no second note.
+   await f.call('/messages',f.owner.access_key,{to:[f.b.principal.id],type:'text',content:'급한 추가 지시'},{send:true});
+   await new Promise(r=>setTimeout(r,150));
   }
   return 'done';},close:async()=>{}};
  await assert.rejects(drainNative({identity:f.identity,root:f.root,engine,busyAfter:10,busyEvery:15}),/Provider down/);
