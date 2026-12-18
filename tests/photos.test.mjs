@@ -94,7 +94,7 @@ test('a member can send a photo, other members can fetch it, and text sends stay
 });
 
 test('voice messages from the iOS app play inline and answer byte-range requests', async () => {
-  const voice = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+  const voice = mp4(['soun'], 1000);
   const sent = await call(`/threads/${directId}/files?name=voice.m4a`, { method: 'POST', idempotency: 'voice-1', type: 'audio/mp4', body: voice });
   assert.equal(sent.status, 201); assert.equal(sent.data.message.content.content_type, 'audio/mp4');
   const path = new URL(sent.data.message.content.url).pathname.replace('/api/v1', '');
@@ -103,13 +103,35 @@ test('voice messages from the iOS app play inline and answer byte-range requests
   assert.match(full.headers.get('content-disposition'), /^inline; filename="voice\.m4a"/);
   assert.equal(full.headers.get('accept-ranges'), 'bytes'); assert.equal(full.bytes.byteLength, 1000);
   const probe = await call(path, { headers: { Range: 'bytes=0-1' } });
-  assert.equal(probe.status, 206); assert.equal(probe.headers.get('content-range'), 'bytes 0-1/1000'); assert.deepEqual([...probe.bytes], [0, 1]);
+  assert.equal(probe.status, 206); assert.equal(probe.headers.get('content-range'), 'bytes 0-1/1000'); assert.deepEqual([...probe.bytes], [...voice.subarray(0, 2)]);
   const tail = await call(path, { headers: { Range: 'bytes=990-' } });
   assert.equal(tail.status, 206); assert.equal(tail.headers.get('content-range'), 'bytes 990-999/1000'); assert.equal(tail.bytes.byteLength, 10);
   const suffix = await call(path, { headers: { Range: 'bytes=-4' } });
   assert.equal(suffix.headers.get('content-range'), 'bytes 996-999/1000');
   assert.equal((await call(path, { headers: { Range: 'bytes=5000-' } })).status, 416);
+  const fake = await call(`/threads/${directId}/files?name=voice.m4a`, { method: 'POST', idempotency: 'voice-fake', type: 'audio/mp4', body: Buffer.from('<html><script>alert(1)</script></html>') });
+  assert.equal(fake.status, 201); assert.equal(fake.data.message.content.content_type, 'application/octet-stream', 'bytes that are not M4A are not labelled audio');
+  const fakeFile = await call(new URL(fake.data.message.content.url).pathname.replace('/api/v1', ''), { key: agentKey });
+  assert.match(fakeFile.headers.get('content-disposition'), /^attachment;/);
+  const typeOf = async (name, type, body, key) => (await call(`/threads/${directId}/files?name=${name}`, { method: 'POST', idempotency: key, type, body })).data.message.content.content_type;
+  assert.equal(await typeOf('clip.m4a', 'audio/mp4', mp4(['vide', 'soun'], 400), 'voice-video'), 'application/octet-stream', 'an MP4 with a video track is not a voice message');
+  assert.equal(await typeOf('silent.m4a', 'audio/mp4', mp4([], 400), 'voice-empty'), 'application/octet-stream', 'an MP4 without a sound track is not a voice message');
+  const adts = Buffer.alloc(200); adts.set([0xff, 0xf1, 0x50, 0x80, 0x1f, 0xfc, 0x00]);
+  assert.equal(await typeOf('song.mp3', 'audio/mpeg', adts, 'voice-aac-as-mp3'), 'application/octet-stream', 'ADTS AAC declared as MP3 is rejected');
+  assert.equal(await typeOf('voice.aac', 'audio/aac', adts, 'voice-aac'), 'audio/aac');
+  const mp3 = Buffer.alloc(200); mp3.set([0xff, 0xfb, 0x90, 0x64]);
+  assert.equal(await typeOf('song.mp3', 'audio/mpeg', mp3, 'voice-mp3'), 'audio/mpeg');
+  const tagged = Buffer.alloc(300); tagged.set([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 20]); tagged.set([0xff, 0xfb, 0x90, 0x64], 30);
+  assert.equal(await typeOf('tagged.mp3', 'audio/mpeg', tagged, 'voice-id3'), 'audio/mpeg');
 });
+
+// Minimal ISO-BMFF file: ftyp, then moov > trak > mdia > hdlr for each handler type, padded to length.
+function mp4(handlers, length) {
+  const box = (type, ...parts) => { const body = Buffer.concat(parts); const head = Buffer.alloc(8); head.writeUInt32BE(8 + body.length); head.write(type, 4, 'latin1'); return Buffer.concat([head, body]); };
+  const hdlr = type => box('hdlr', Buffer.alloc(8), Buffer.from(type, 'latin1'), Buffer.alloc(13));
+  const file = Buffer.concat([box('ftyp', Buffer.from('M4A \0\0\0\0M4A isom', 'latin1')), box('moov', ...handlers.map(type => box('trak', box('mdia', hdlr(type)))))]);
+  return Buffer.concat([file, box('free', Buffer.alloc(Math.max(0, length - file.length - 8)))]);
+}
 
 test('group members and the owner can set a group photo shown on the thread', async () => {
   const set = await call(`/threads/${groupId}/photo`, { method: 'POST', key: agentKey, type: 'image/png', body: png });
