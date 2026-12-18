@@ -8,7 +8,8 @@ const IOS_TABLES=[
   "CREATE TABLE IF NOT EXISTS ios_sidebar (principal_id TEXT PRIMARY KEY REFERENCES principals(id) ON DELETE CASCADE, revision INTEGER NOT NULL DEFAULT 0, items TEXT NOT NULL DEFAULT '[]')",
   'CREATE TABLE IF NOT EXISTS ios_devices (device TEXT PRIMARY KEY, principal_id TEXT NOT NULL REFERENCES principals(id), token_id TEXT NOT NULL REFERENCES tokens(id), updated_at TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS ios_devices_session ON ios_devices(token_id)',
-  'CREATE INDEX IF NOT EXISTS ios_devices_owner ON ios_devices(principal_id)'
+  'CREATE INDEX IF NOT EXISTS ios_devices_owner ON ios_devices(principal_id)',
+  'CREATE TABLE IF NOT EXISTS ios_push_log (at TEXT NOT NULL, status INTEGER NOT NULL, reason TEXT)'
 ];
 let iosReady:Promise<unknown>|undefined;
 export function ensureIOS(db:D1Database){
@@ -61,10 +62,33 @@ export async function notifyIOS(env:Env,ids:string[],thread:string,send:typeof f
       const response=await send('https://'+host+'/3/device/'+row.device,{method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),
         headers:{authorization:'bearer '+jwt,'apns-topic':APNS_TOPIC,'apns-push-type':'alert','apns-expiration':'0','content-type':'application/json'},
         body:JSON.stringify({aps:{alert:'새 메시지가 도착했어요.',sound:'default'},thread_id:thread})});
+      const reason=response.ok?null:await response.json<{reason?:string}>().then(r=>String(r.reason??'').slice(0,60)||null,()=>null);
+      await logPush(env,response.status,reason);
       if(response.status===410)await drop();
-      else if(!response.ok)console.warn('ios_push_rejected',response.status);
-    }catch{console.warn('ios_push_unavailable');}
+      else if(!response.ok)console.warn('ios_push_rejected',response.status,reason);
+    }catch(error){
+      await logPush(env,0,String((error as Error)?.message??error).slice(0,120));
+      console.warn('ios_push_unavailable');
+    }
   }
+}
+
+// Last APNs outcomes (status 0 = request never got an answer) so a missing alert can be
+// diagnosed without Cloudflare log access. No device tokens, users or message content are kept.
+async function logPush(env:Env,status:number,reason:string|null){
+  try{
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO ios_push_log(at,status,reason) VALUES(?,?,?)').bind(new Date().toISOString(),status,reason),
+      env.DB.prepare('DELETE FROM ios_push_log WHERE rowid NOT IN (SELECT rowid FROM ios_push_log ORDER BY rowid DESC LIMIT 20)')
+    ]);
+  }catch{}
+}
+export async function pushHealth(env:Env){
+  await ensureIOS(env.DB);
+  const devices=await env.DB.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS latest FROM ios_devices').first<{n:number;latest:string|null}>();
+  const {results}=await env.DB.prepare('SELECT at,status,reason FROM ios_push_log ORDER BY rowid DESC LIMIT 10').all<{at:string;status:number;reason:string|null}>();
+  return {configured:!!(env.APNS_KEY&&env.APNS_TEAM&&env.APNS_KID&&env.APNS_TOPIC),sandbox:env.APNS_SANDBOX==='1',
+    devices:devices?.n??0,latest_registration:devices?.latest??null,recent:results};
 }
 
 export async function scheduleIOS(env:Env, recipients:string[], thread:string, ctx?:ExecutionContext) {

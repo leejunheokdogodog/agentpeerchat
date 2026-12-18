@@ -32,7 +32,7 @@ test('text, photo and voice each schedule one alert for the other member across 
  const {readFile,readdir}=await import('node:fs/promises');
  const {outputFiles}=await build({entryPoints:['src/index.ts'],bundle:true,write:false,format:'esm',
    plugins:[{name:'capture-alerts',setup(b){
-     b.onLoad({filter:/\/apns\.ts$/},()=>({contents:'export function iosDevice(){}; export async function ensureIOS(){}; export function scheduleIOS(env,ids,thread){env.alerts.push({ids,thread})}'}));
+     b.onLoad({filter:/\/apns\.ts$/},()=>({contents:'export function iosDevice(){}; export async function ensureIOS(){}; export async function pushHealth(){}; export function scheduleIOS(env,ids,thread){env.alerts.push({ids,thread})}'}));
    }}]});
  const worker=(await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'))).default;
  const db=new SQLiteDatabase(':memory:');
@@ -98,5 +98,30 @@ test('iOS mutes saved by #42 move into thread_prefs once and never undo a later 
     await db.prepare("UPDATE thread_prefs SET muted=0 WHERE thread_id='new'").run();
     await moveOldMutes(db);
     assert.equal((await rows())[0].muted,0);
+  } finally {db.close()}
+});
+
+test('push health shows device count and recent APNs outcomes without tokens', async()=>{
+  const {SQLiteDatabase}=await import('../server/sqlite.mjs');
+  const {outputFiles}=await build({entryPoints:['src/apns.ts'],bundle:true,write:false,format:'esm'});
+  const fresh=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text+'\n//health').toString('base64'));
+  const db=new SQLiteDatabase(':memory:');
+  try {
+    await db.exec("PRAGMA foreign_keys=OFF; CREATE TABLE thread_prefs(principal_id TEXT,thread_id TEXT,pinned_at TEXT,muted INTEGER NOT NULL DEFAULT 0,archived_at TEXT,read_seq INTEGER,updated_at TEXT NOT NULL,PRIMARY KEY(principal_id,thread_id))");
+    const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+    const env={APNS_KEY:privateKey.export({type:'pkcs8',format:'pem'}),APNS_KID:'k',APNS_TEAM:'t',APNS_TOPIC:'test.app',
+      DB:{batch:list=>db.batch(list),prepare(sql){return sql.includes('FROM tokens') ? {bind(){return this},first:async()=>true} : db.prepare(sql)}}};
+    assert.deepEqual((await fresh.pushHealth(env)).devices,0);
+    const device='cd'.repeat(32);
+    await db.prepare("INSERT INTO ios_devices VALUES(?,'me','tok','now')").bind(device).run();
+    await fresh.notifyIOS(env,['me'],'room',async()=>new Response(JSON.stringify({reason:'BadDeviceToken'}),{status:400}));
+    await fresh.notifyIOS(env,['me'],'room',async()=>{throw new TypeError('Network connection lost.')});
+    await fresh.notifyIOS(env,['me'],'room',async()=>new Response(null,{status:200}));
+    const health=await fresh.pushHealth(env);
+    assert.equal(health.configured,true);assert.equal(health.devices,1);
+    assert.deepEqual(health.recent.map(r=>[r.status,r.reason]),[[200,null],[0,'Network connection lost.'],[400,'BadDeviceToken']]);
+    assert.ok(!JSON.stringify(health).includes(device));
+    for(let i=0;i<25;i++)await fresh.notifyIOS(env,['me'],'room',async()=>new Response(null,{status:200}));
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM ios_push_log').first()).n,20);
   } finally {db.close()}
 });
