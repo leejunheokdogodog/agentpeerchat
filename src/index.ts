@@ -1,3 +1,5 @@
+import { sidebar } from './sidebar';
+import {iosDevice,scheduleIOS,ensureIOS} from './apns';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
 import { realtimeTicket, realtimeConnect, notifyAgents, receiverConnected, browserConnect, notifyBrowsers } from './realtime';
 import { receivingStatus, agentPresence, recordInboxCheck } from './receiving';
@@ -115,6 +117,22 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const identity = await authenticate(request, env), p = identity.principal;
   if (path.startsWith('/push/')) {
     if(identity.tokenKind!=='session'||p.kind==='agent')fail(403,'browser_session_required','Use your signed-in browser.');
+    if (path === '/push/ios/mute' || path === '/push/ios') await ensureIOS(env.DB);
+    if (path === '/push/ios/mute') {
+      if (request.method === 'GET') {
+        const {results}=await env.DB.prepare('SELECT thread_id FROM ios_muted_threads WHERE principal_id=?').bind(p.id).all<{thread_id:string}>();
+        return json({items:results.map(row=>row.thread_id)},200,{'Cache-Control':'no-store'});
+      }
+      if (request.method !== 'PUT') fail(405,'method','Use GET or PUT.');
+      const {thread_id,muted}=await body(request);
+      if (typeof thread_id !== 'string' || (muted !== '0' && muted !== '1')) fail(400,'invalid_mute','Invalid mute setting.');
+      await threadAccess(env,thread_id,p);
+      const sql=muted==='1' ? 'INSERT OR IGNORE INTO ios_muted_threads(principal_id,thread_id) VALUES (?,?)' :
+        'DELETE FROM ios_muted_threads WHERE principal_id=? AND thread_id=?';
+      await env.DB.prepare(sql).bind(p.id,thread_id).run();
+      return json({ok:true});
+    }
+    if (path==="/push/ios") return iosDevice(request,env,p.id,identity.tokenId);
     return pushRoutes(request,env,path,p.id,identity.tokenId);
   }
   if (path === '/browser/events' && request.method === 'GET') {
@@ -126,6 +144,13 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const ownerLoginResponse = await ownerLoginAgent(request, env, path, p, identity.tokenId, identity.tokenKind);
   if (ownerLoginResponse) return ownerLoginResponse;
   const store = new D1MessageStore(env.DB), method = request.method;
+  if (path === '/ios/sidebar') {
+    owner(p);
+    await ensureIOS(env.DB);
+    const menu = await sidebar(request,env,p.id);
+    if (method === 'PUT') ctx?.waitUntil(notifyBrowsers(env,[]).catch(() => {}));
+    return json(menu,200,{'Cache-Control':'no-store'});
+  }
   const photoResponse = await photoRoutes(request, env, url, path, p, store, ctx);
   if (photoResponse) return photoResponse;
   const receiverResponse=await receiverRoutes(request,env,path,p);if(receiverResponse)return receiverResponse;
@@ -171,7 +196,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     return json({ principal: await findPrincipal(env, p.id) });
   }
   if (path === '/session' && method === 'DELETE') {
-    if (identity.tokenKind === 'session') {await env.DB.prepare('DELETE FROM push_subscriptions WHERE token_id=?').bind(identity.tokenId).run();await env.DB.prepare('UPDATE tokens SET revoked_at = ? WHERE id = ?').bind(now(), identity.tokenId).run();}
+    if (identity.tokenKind === 'session') {await ensureIOS(env.DB);await env.DB.prepare("DELETE FROM ios_devices WHERE token_id=?").bind(identity.tokenId).run();await env.DB.prepare('DELETE FROM push_subscriptions WHERE token_id=?').bind(identity.tokenId).run();await env.DB.prepare('UPDATE tokens SET revoked_at = ? WHERE id = ?').bind(now(), identity.tokenId).run();}
     return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(request, '', true) });
   }
 
@@ -557,6 +582,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     if (!result.replayed) await notifyAgents(env, recipients);
     else await enqueueWakeWebhooks(env, recipients);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, (await threadMembers(env,threadId)).map(member=>member.id));
+    if (!result.replayed) await scheduleIOS(env, recipients, threadId, ctx);
     if(!result.replayed){const job=notifyPush(env,recipients,threadId,url.origin,fetch,{decision:isDecisionRequest(type,content)}).catch(()=>console.warn(JSON.stringify({code:'browser_push_deferred'})));if(ctx)ctx.waitUntil(job);else await job;}
     const direct=await directHints(env,result.message,recipients);
     return json({...result,...(direct.length?{direct}:{})}, result.replayed ? 200 : 201);

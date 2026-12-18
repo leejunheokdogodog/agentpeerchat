@@ -1,3 +1,4 @@
+import { scheduleIOS } from './apns';
 import type { Env, Principal } from './types';
 import { D1MessageStore } from './store';
 import { fail, hash } from './security';
@@ -233,6 +234,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     await env.DB.prepare('UPDATE media SET message_id = ? WHERE id = ?').bind(result.message.id, mediaId).run();
     if (!result.replayed) await notifyAgents(env, recipients);
     else await enqueueWakeWebhooks(env, recipients);
+    if (!result.replayed) await scheduleIOS(env, recipients, thread.id, ctx);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, members.map(member => member.id));
     if (!result.replayed) {
       const job = notifyPush(env, recipients, thread.id, url.origin).catch(() => console.warn(JSON.stringify({ code: 'browser_push_deferred' })));
@@ -266,6 +268,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     const result = await store.put({ id: `msg_${crypto.randomUUID().replaceAll('-', '')}`, thread_id: thread.id, sender_id: principal.id, type: 'artifact', content, idempotency_key: key, request_hash: requestHash, recipients });
     await env.DB.prepare('UPDATE media SET message_id = ? WHERE id = ?').bind(result.message.id, mediaId).run();
     if (!result.replayed) await notifyAgents(env, recipients); else await enqueueWakeWebhooks(env, recipients);
+    if (!result.replayed) await scheduleIOS(env, recipients, thread.id, ctx);
     if (!result.replayed && env.NOTIFICATIONS) await notifyBrowsers(env, members.map(member => member.id));
     if (!result.replayed) { const job = notifyPush(env, recipients, thread.id, url.origin).catch(() => console.warn(JSON.stringify({ code: 'browser_push_deferred' }))); if (ctx) ctx.waitUntil(job); else await job; }
     const direct = await directHints(env, result.message, recipients);
