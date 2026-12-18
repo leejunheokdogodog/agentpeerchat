@@ -3022,8 +3022,11 @@ async function drainNative({ identity, root, engine, signal = engine.signal, req
     };
     const finish = async (lead, receipt, members) => {
       if (signal?.aborted || lost) throw Error("Receiver lost its lease; saved result is retained.");
-      const mentioned = members.some((m) => m.mentions?.length);
-      if (receipt.content !== null) await call("/messages", { method: "POST", send: true, idempotencyKey: "native-reply-" + lead.id, headers, body: { thread_id: lead.thread_id, type: "text", content: receipt.content, reply_to: lead.id, ...mentioned ? { mentions: [...new Set(members.filter((m) => m.mentions?.length).map((m) => m.sender_id))] } : {} } });
+      if (receipt.recipients === void 0) {
+        receipt.recipients = [...new Set(members.filter((m) => m.mentions?.length).map((m) => m.sender_id))];
+        await writeState(receiptPath(lead.id), receipt);
+      }
+      if (receipt.content !== null) await call("/messages", { method: "POST", send: true, idempotencyKey: "native-reply-" + lead.id, headers, body: { thread_id: lead.thread_id, type: "text", content: receipt.content, reply_to: lead.id, ...receipt.recipients.length ? { mentions: receipt.recipients } : {} } });
       for (const m of members) {
         await call("/messages/" + m.id + "/ack", { method: "POST", headers });
         if (m.id !== lead.id) {
@@ -3056,19 +3059,34 @@ async function drainNative({ identity, root, engine, signal = engine.signal, req
       const page = await call("/inbox?after=0&limit=20");
       if (!Array.isArray(page.items)) throw Error("Invalid pending mailbox page.");
       const items = page.items;
+      if (!items.every(valid)) throw Error("Invalid message identity.");
+      const queued = /* @__PURE__ */ new Map();
+      for (const item of items) {
+        const saved = await load(item);
+        if (saved?.phase === "queued" && saved.members) {
+          if (saved.members.at(-1) !== item.id) throw Error("Invalid saved batch.");
+          for (const id of saved.members) queued.set(id, saved);
+        }
+      }
       for (let i = 0; i < items.length; ) {
         stop();
         if (!valid(items[i])) throw Error("Invalid message identity.");
         const first = await load(items[i]);
         let group = [items[i]], j = i + 1;
-        if (first?.batch_lead) {
+        const saved = queued.get(items[i].id);
+        if (saved) {
+          group = items.slice(i, i + saved.members.length);
+          if (group.length !== saved.members.length || group.some((m, k) => m.id !== saved.members[k] || m.thread_id !== saved.thread_id)) throw Error("Incomplete queued batch; inputs remain pending.");
+          j = i + group.length;
+        } else if (first?.batch_lead) {
           const lead2 = await readState(receiptPath(first.batch_lead)), ids = new Set(lead2?.members || []);
-          while (j < items.length && ids.has(items[j].id)) group.push(items[j++]);
+          while (j < items.length && ids.has(items[j].id) && items[j].thread_id === items[i].thread_id) group.push(items[j++]);
+          if (group.at(-1).id !== first.batch_lead) throw Error("Missing batch lead; inputs remain pending.");
         } else if (!first && batch) {
-          let size = JSON.stringify(items[i]).length;
+          let size = Buffer.byteLength(JSON.stringify([items[i]]));
           while (j < items.length && group.length < BATCH_MAX && items[j].thread_id === items[i].thread_id && valid(items[j])) {
-            size += JSON.stringify(items[j]).length;
-            if (size > BATCH_BYTES || await load(items[j])) break;
+            size += 1 + Buffer.byteLength(JSON.stringify(items[j]));
+            if (size > BATCH_BYTES || queued.has(items[j].id) || await load(items[j])) break;
             group.push(items[j++]);
           }
         }
@@ -3088,6 +3106,8 @@ async function drainNative({ identity, root, engine, signal = engine.signal, req
         if (!receipt) {
           receipt = { message_id: lead.id, thread_id: lead.thread_id, url: identity.url, principal_id: identity.principal_id, phase: "queued", members: group.map((m) => m.id) };
           await writeState(receiptPath(lead.id), receipt);
+        }
+        if (receipt.phase === "queued") {
           for (const m of earlier) if (!await load(m)) await writeState(receiptPath(m.id), { message_id: m.id, thread_id: m.thread_id, url: identity.url, principal_id: identity.principal_id, phase: "batched", batch_lead: lead.id });
         }
         const pendingEarlier = earlier.filter((m) => receipt.members?.includes(m.id));
