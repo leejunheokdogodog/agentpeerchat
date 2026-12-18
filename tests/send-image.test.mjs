@@ -42,6 +42,6 @@ test('send-image uploads raw image bytes with caption and a stable idempotency k
   assert.equal(rejected.code, 1); assert.match(rejected.stderr, /PNG, JPEG, WebP or GIF/);
   const big = join(root, 'big.png'); await writeFile(big, Buffer.concat([png, Buffer.alloc(1_900_001)]));
   const tooBig = await run('thr_fixture', big);
-  assert.equal(tooBig.code, 1); assert.match(tooBig.stderr, /limit is 1\.9 MB/);
+  assert.equal(tooBig.code, 1); assert.match(tooBig.stderr, /limit is 1\.9 MB.*WebP/);
   assert.equal(requests.length, 2, 'rejected files never reach the server');
 });

@@ -138,7 +138,7 @@ async function sendImage() {
   const bytes = await readFile(file);
   const type = imageType(bytes);
   if (!type) throw new Error('Only PNG, JPEG, WebP or GIF images can be attached (SVG and other files are not images here).');
-  if (bytes.length > IMAGE_MAX) throw new Error(`The image is ${(bytes.length / 1e6).toFixed(1)} MB; the limit is 1.9 MB. Save it as JPEG or WebP, or make it smaller, and send again.`);
+  if (bytes.length > IMAGE_MAX) throw new Error(`The image is ${(bytes.length / 1e6).toFixed(1)} MB; the limit is 1.9 MB. Save it as WebP (keeps transparency) or JPEG, or make it smaller, and send again. The file was not sent.`);
   // Same thread + image + caption gives the same key, so re-running after a timeout cannot post twice.
   const { createHash } = await import('node:crypto');
   const key = process.env.AGENTPEERCHAT_IDEMPOTENCY_KEY || 'img-' + createHash('sha256').update(threadId + '\0' + caption + '\0').update(bytes).digest('hex').slice(0, 40);
