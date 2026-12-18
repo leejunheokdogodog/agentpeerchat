@@ -10,6 +10,8 @@ const MAX_BYTES = 1_000_000;
 const PHOTO_NOTE = 'A photo was sent. Fetch the url with your access key.';
 const FILE_NOTE = 'A file was sent. Fetch the url with your access key.';
 const SAFE_IMAGE = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+// Voice messages (the iOS app records AAC in an M4A container as audio/mp4) play in place.
+export const INLINE_AUDIO = new Set(['audio/mp4', 'audio/x-m4a', 'audio/aac', 'audio/mpeg']);
 
 type ThreadRow = { id: string; kind: string; photo_id?: string | null; photo_updated_at?: string | null };
 type Member = Principal;
@@ -90,9 +92,9 @@ function attachmentName(url: URL) {
   if (!name) fail(400, 'invalid_field', 'name must be a nonempty file name.');
   return name;
 }
-function contentDisposition(name: string) {
+function contentDisposition(name: string, kind: 'attachment' | 'inline' = 'attachment') {
   const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '') || 'file';
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 async function readBounded(request: Request) {
   if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BYTES) fail(413, 'body_too_large', 'Files must be 1 MB or smaller.');
@@ -116,12 +118,21 @@ async function readBounded(request: Request) {
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
   return { bytes, type, digest };
 }
-async function serve(env: Env, id: string) {
+async function serve(env: Env, id: string, range?: string | null) {
   const row = await env.DB.prepare('SELECT content_type, data, name FROM media WHERE id = ?').bind(id).first<{ content_type: string; data: ArrayBuffer | Uint8Array | null; name: string | null }>();
   if (!row) fail(404, 'not_found', 'Photo not found.');
   const headers: Record<string, string> = { 'Content-Type': row.content_type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' };
-  if (!SAFE_IMAGE.has(row.content_type)) headers['Content-Disposition'] = contentDisposition(row.name || 'file');
-  return new Response(asBytes(row.data), { headers });
+  const audio = INLINE_AUDIO.has(row.content_type), bytes = asBytes(row.data);
+  if (!SAFE_IMAGE.has(row.content_type)) headers['Content-Disposition'] = contentDisposition(row.name || 'file', audio ? 'inline' : 'attachment');
+  if (!audio) return new Response(bytes, { headers });
+  // Safari only plays <audio> from servers that answer byte-range requests.
+  headers['Accept-Ranges'] = 'bytes';
+  const match = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
+  if (!match || (!match[1] && !match[2])) return new Response(bytes, { headers });
+  const size = bytes.byteLength;
+  let start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2])), end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (start >= size || start > end) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
+  return new Response(bytes.slice(start, end + 1), { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}` } });
 }
 
 export async function photoRoutes(request: Request, env: Env, url: URL, path: string, principal: Principal, store: D1MessageStore, ctx?: ExecutionContext) {
@@ -130,7 +141,7 @@ export async function photoRoutes(request: Request, env: Env, url: URL, path: st
     const row = await env.DB.prepare('SELECT thread_id, content_type FROM media WHERE id = ?').bind(media[1]).first<{ thread_id: string; content_type: string }>();
     if (!row) fail(404, 'not_found', 'Photo not found.');
     await loadThread(env, row.thread_id, principal);
-    return serve(env, media[1]);
+    return serve(env, media[1], request.headers.get('Range'));
   }
   const groupPhoto = /^\/threads\/([^/]+)\/photo$/.exec(path);
   if (groupPhoto && request.method === 'GET') {
