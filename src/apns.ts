@@ -62,7 +62,8 @@ export async function notifyIOS(env:Env,ids:string[],thread:string,send:typeof f
     try{
       const response=await send('https://'+host+'/3/device/'+row.device,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(4000),
         headers:{authorization:'bearer '+jwt,'apns-topic':APNS_TOPIC,'apns-push-type':'alert','apns-expiration':'0','content-type':'application/json'},
-        body:JSON.stringify({aps:{alert:preview?{title:preview.title,body:preview.body}:'새 메시지가 도착했어요.',sound:'default','thread-id':thread},thread_id:thread})});
+        body:JSON.stringify({aps:{alert:preview?{title:preview.title,body:preview.body}:'새 메시지가 도착했어요.',sound:'default','thread-id':thread,...(preview?.sender?{'mutable-content':1}:{})},thread_id:thread,
+          ...(preview?.sender?{sender_id:preview.sender.id,sender_name:preview.sender.name,sender_avatar_url:preview.sender.avatar_url,group_name:preview.group_name??null}:{})})});
       const reason=response.ok?null:await response.json<{reason?:string}>().then(r=>String(r.reason??'').slice(0,60)||null,()=>null);
       await logPush(env,response.status,reason);
       if(response.status===410)await drop();
