@@ -187,3 +187,18 @@ test('an Agent reports what it is doing; presence shows it over the guess and it
  assert.equal((await call('/agents/status', a.token.token, undefined, {method:'DELETE'})).status, 200);
  assert.notEqual((await item()).task_source, 'reported');
 });
+
+test('a retired Agent still in a group never shows as waiting or working', async () => {
+ const c = (await call('/agents', owner, {name:'Retired copy'})).data;
+ const room = (await call('/threads', owner, {title:'Old room', members:[c.principal.id]})).data.thread;
+ await call('/messages', owner, {thread_id:room.id, type:'text', content:'still delivered'});
+ await call('/agents/status', c.token.token, {text:'old work'}, {method:'PUT'});
+ const item = async () => (await call('/agents/presence')).data.items.find(p => p.id === c.principal.id);
+ assert.ok((await item()).waiting_since);
+ assert.equal((await item()).task, 'old work');
+ assert.equal((await call('/principals/'+c.principal.id, owner, {active:false}, {method:'PATCH'})).status, 200);
+ const retired = await item();
+ assert.equal(retired.active, 0);
+ assert.equal(retired.waiting_since, null); assert.equal(retired.working_since, null);
+ assert.equal(retired.task, null); assert.equal(retired.task_source, null); assert.equal(retired.progress, null);
+});
