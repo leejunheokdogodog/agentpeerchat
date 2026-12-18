@@ -145,7 +145,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   if(path==='/messages'&&method==='POST'||/^\/messages\/[^/]+\/ack$/.test(path)&&method==='POST')await checkReceiverFence(request,env,p);
   if (path === '/agents/presence' && method === 'GET') {
     if (p.kind === 'agent') fail(403, 'human_required', 'Use a signed-in workspace viewer.');
-    return json(await agentPresence(env));
+    return json(await agentPresence(env, p));
   }
   if (path === '/agents/receiving' && method === 'GET') {
     owner(p);

@@ -40,7 +40,8 @@ test('the 60 second check and the 30 minute stale window are defined once and sh
  const [status,receiving,presence]=await Promise.all(['public/work-status.js','src/receiving.ts','public/agent-presence.js'].map(p=>readFile(p,'utf8')));
  assert.equal([...status.matchAll(/export const MESSAGE_CHECK_MS/g)].length,1);
  assert.equal([...status.matchAll(/export const WORKING_WINDOW_MS/g)].length,1);
- assert.match(receiving,/import \{ WORKING_WINDOW_MS \} from '\.\.\/public\/work-status\.js'/);
+ assert.match(receiving,/import \{ [^}]*\bWORKING_WINDOW_MS\b[^}]* \} from '\.\.\/public\/work-status\.js'/);
+ assert.doesNotMatch(receiving,/const MESSAGE_CHECK_MS/);
  assert.doesNotMatch(receiving,/const WORKING_WINDOW_MS/);
  assert.match(presence,/workTier\(/);
  assert.match(await readFile('public/chat-workspace.css','utf8'),/\.person-avatar\.reviewing\{[^}]*#22A559/);

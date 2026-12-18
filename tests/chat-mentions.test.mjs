@@ -60,8 +60,17 @@ test('presence marks an Agent working while a fetched message is unacknowledged'
  const pending = await fetchAll();
  assert.ok(pending.length);
  assert.ok(await working());
- const presence = JSON.stringify((await call('/agents/presence')).data);
- assert.ok(!presence.includes('Busy?'));
+ const item = (await call('/agents/presence')).data.items.find(p => p.id === a.principal.id);
+ assert.equal(item.task, 'Busy?');
+ assert.equal(item.progress, null, 'no estimate without five earlier real jobs');
+ // Someone outside the room never sees what the Agent is reading there.
+ const {outputFiles} = await build({entryPoints:['src/receiving.ts'],bundle:true,format:'esm',platform:'browser',write:false});
+ const receiving = await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+ const view = async viewer => (await receiving.agentPresence({DB:db}, viewer)).items.find(p => p.id === a.principal.id);
+ assert.equal((await view({id:'hum_outsider',kind:'human'})).task, null);
+ assert.ok((await view({id:'hum_outsider',kind:'human'})).working_since);
+ assert.equal((await view(undefined)).task, null);
+ assert.ok(!JSON.stringify((await receiving.agentPresence({DB:db}, {id:'hum_outsider',kind:'human'})).items).includes('Busy?'));
  for (const m of pending) await call('/messages/'+m.id+'/ack', a.token.token, {});
  assert.equal(await working(), null);
 });
@@ -111,4 +120,38 @@ test('retired peers leave the daily chat list without deleting mixed groups or m
  assert.equal(archivedConversation({kind:'group',participants:people}),false);
  assert.equal(archivedConversation({kind:'group',participants:people.slice(0,2)}),true);
  assert.equal(archivedConversation({kind:'direct',participants:[{...people[1],active:1},people[2]]},people),true);
+});
+
+test('presence progress is elapsed time over the Agent\'s median real job, capped below done', async () => {
+ const pending = async () => (await call('/inbox?limit=100', a.token.token)).data.items.filter(m => !m.acked_at);
+ for (const m of await pending()) await call('/messages/'+m.id+'/ack', a.token.token, {});
+ // Only the jobs below count as history.
+ await db.prepare('UPDATE deliveries SET fetched_at = NULL WHERE recipient_id = ? AND acked_at IS NOT NULL').bind(a.principal.id).run();
+ const minutes = [2, 4, 4, 6, 100];
+ for (const [i, mins] of minutes.entries()) {
+  await call('/messages', owner, {thread_id:thread.id, type:'text', content:'job '+i});
+  const [row] = await pending();
+  await call('/messages/'+row.id+'/ack', a.token.token, {});
+  const acked = Date.now() - (i + 1) * 3600_000;
+  await db.prepare('UPDATE deliveries SET fetched_at = ?, acked_at = ? WHERE recipient_id = ? AND message_seq = ?')
+   .bind(new Date(acked - mins * 60_000).toISOString(), new Date(acked).toISOString(), a.principal.id, row.seq).run();
+ }
+ await call('/messages', owner, {thread_id:thread.id, type:'text', content:'Now this one'});
+ const rows = await pending();
+ const item = async () => (await call('/agents/presence')).data.items.find(p => p.id === a.principal.id);
+ const setAge = ms => db.prepare('UPDATE deliveries SET fetched_at = ? WHERE recipient_id = ? AND acked_at IS NULL').bind(new Date(Date.now() - ms).toISOString(), a.principal.id).run();
+ // 100 minutes is past the working window and does not count, so four samples: still no estimate.
+ await setAge(60_000);
+ assert.equal((await item()).progress, null);
+ await db.prepare("UPDATE deliveries SET fetched_at = datetime(acked_at, '-3 minutes') WHERE recipient_id = ? AND acked_at IS NOT NULL AND (julianday(acked_at)-julianday(fetched_at))*1440 > 60").bind(a.principal.id).run();
+ // Samples 2,3,4,4,6 minutes: median 4.
+ await setAge(2 * 60_000);
+ assert.equal((await item()).progress, 0.5);
+ await setAge(20 * 60_000);
+ assert.equal((await item()).progress, 0.95);
+ assert.equal((await item()).task, 'Now this one');
+ for (const m of rows) await call('/messages/'+m.id+'/ack', a.token.token, {});
+ const done = await item();
+ assert.equal(done.progress, null);
+ assert.equal(done.task, null);
 });
