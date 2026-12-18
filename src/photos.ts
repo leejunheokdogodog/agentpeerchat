@@ -97,10 +97,39 @@ function contentDisposition(name: string, kind: 'attachment' | 'inline' = 'attac
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 // Only real audio plays in place: the bytes must match the declared type, otherwise the file is stored as a plain download.
+const text4 = (b: Uint8Array, at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+// Walks ISO-BMFF boxes (moov > trak > mdia > hdlr) and collects track handler types such as 'soun' and 'vide'.
+function mp4Handlers(b: Uint8Array, from = 0, to = b.length, out = new Set<string>(), depth = 0) {
+  for (let at = from; at + 8 <= to && depth < 6;) {
+    let size = ((b[at] << 24) >>> 0) + (b[at + 1] << 16) + (b[at + 2] << 8) + b[at + 3], header = 8;
+    const type = text4(b, at + 4);
+    if (size === 1) { if (at + 16 > to) break; size = Number(new DataView(b.buffer, b.byteOffset + at + 8, 8).getBigUint64(0)); header = 16; }
+    else if (size === 0) size = to - at;
+    if (size < header || at + size > to) break;
+    if (type === 'moov' || type === 'trak' || type === 'mdia') mp4Handlers(b, at + header, at + size, out, depth + 1);
+    else if (type === 'hdlr' && size >= header + 12) out.add(text4(b, at + header + 8));
+    at += size;
+  }
+  return out;
+}
+// A real MPEG-1/2 audio frame header (MP3 and friends); ADTS AAC has layer bits 00 and is rejected here.
+function mpegFrame(b: Uint8Array, at: number) {
+  if (at + 4 > b.length || b[at] !== 0xff || (b[at + 1] & 0xe0) !== 0xe0) return false;
+  const version = (b[at + 1] >> 3) & 3, layer = (b[at + 1] >> 1) & 3, bitrate = b[at + 2] >> 4, rate = (b[at + 2] >> 2) & 3;
+  return version !== 1 && layer !== 0 && bitrate !== 0 && bitrate !== 15 && rate !== 3;
+}
 function isAudio(bytes: Uint8Array, type: string) {
-  if (type === 'audio/mp4' || type === 'audio/x-m4a') return bytes.length >= 12 && String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]) === 'ftyp';
+  if (type === 'audio/mp4' || type === 'audio/x-m4a') {
+    if (bytes.length < 12 || text4(bytes, 4) !== 'ftyp') return false;
+    const handlers = mp4Handlers(bytes);
+    return handlers.has('soun') && !handlers.has('vide');
+  }
   if (type === 'audio/aac') return bytes.length >= 7 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0;
-  if (type === 'audio/mpeg') return bytes.length >= 3 && ((bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0));
+  if (type === 'audio/mpeg') {
+    let at = 0;
+    if (bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) at = 10 + ((bytes[6] & 0x7f) << 21 | (bytes[7] & 0x7f) << 14 | (bytes[8] & 0x7f) << 7 | (bytes[9] & 0x7f));
+    return mpegFrame(bytes, at);
+  }
   return false;
 }
 async function readBounded(request: Request) {
