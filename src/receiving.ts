@@ -62,6 +62,7 @@ export async function receivingStatus(env: Env) {
 // to viewers who are in that room (or the owner). progress is elapsed / that Agent's median
 // time for real work (fetch to ack of at least MESSAGE_CHECK_MS) over its last 20 such
 // messages in 14 days, capped at 0.95; null with fewer than 5 samples, so the app never shows a made-up number.
+// progress_estimated is true whenever progress comes from that history rather than a reported value.
 const TASK_CHARS = 80, PROGRESS_SAMPLES = 20, PROGRESS_MIN_SAMPLES = 5;
 export async function agentPresence(env: Env, viewer?: Principal) {
   const since=new Date(Date.now()-WORKING_WINDOW_MS).toISOString();
@@ -78,7 +79,7 @@ export async function agentPresence(env: Env, viewer?: Principal) {
   const items=results.map(p=>{
     const elapsed=p.working_since?now-Date.parse(p.working_since):NaN, median=typical.get(p.id);
     const progress=Number.isFinite(elapsed)&&median?Math.round(Math.min(0.95,Math.max(0,elapsed/median))*100)/100:null;
-    return {...p,task:tasks.get(p.id)??null,progress,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')};
+    return {...p,task:tasks.get(p.id)??null,progress,progress_estimated:progress!==null,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')};
   });
   await observeNotifications(env,items);
   return {items,observed_at:new Date().toISOString()};
