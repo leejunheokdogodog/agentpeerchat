@@ -83,7 +83,7 @@ async function calendar() {
   };
   const find = async episode => {
     if (!/^\d+$/.test(episode ?? '')) throw new Error('Give the episode number, e.g. calendar set 3 --status 예약완료.');
-    const list = await request('/calendar' + (channel ? '?' + channel : ''));
+    const list = await request(`/calendar?episode=${episode}` + (channel ? '&' + channel : ''));
     const item = list.items?.find(entry => entry.episode === Number(episode));
     if (!item) throw new Error(`Episode ${episode} is not on the calendar.`);
     return item;
