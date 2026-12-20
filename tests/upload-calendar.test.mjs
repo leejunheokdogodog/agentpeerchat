@@ -38,6 +38,7 @@ test('upload calendar: agents add and move episodes, duplicates and stale edits 
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',status:'done'})).status,400);
  assert.equal((await api('/calendar',M,'POST',{episode:0,title:'떡볶이'})).status,400);
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',assignee:'agt_missing'})).status,400);
+ assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',uploader:'agt_missing'})).status,400);
 
  // 몽구 marks it scheduled; a stale revision is refused; the published link must be https.
  const sched=await api('/calendar/'+ep1.id,G,'PATCH',{revision:1,status:'예약완료'});assert.equal(sched.status,200);
@@ -57,8 +58,8 @@ test('upload calendar: agents add and move episodes, duplicates and stale edits 
 
  // CLI: KST wall-clock times, episode lookup, Korean statuses.
  const run=async(token,...argv)=>JSON.parse((await promisify(execFile)(process.execPath,[resolve('scripts/agent.mjs'),'calendar',...argv],{env:{...process.env,AGENTPEERCHAT_URL:url,AGENTPEERCHAT_TOKEN:token,AGENTPEERCHAT_CONFIG:''}})).stdout);
- const added=await run(M,'add','3','떡볶이','--at','2027-01-01 21:00','--assignee','@Monggu','--memo','커버는 기본');
- assert.equal(added.item.publish_at,'2027-01-01T12:00:00.000Z');assert.equal(added.item.assignee,monggu.principal.id);
+ const added=await run(M,'add','3','떡볶이','--at','2027-01-01 21:00','--assignee','@Mijeong','--uploader','@Monggu','--memo','커버는 기본');
+ assert.equal(added.item.publish_at,'2027-01-01T12:00:00.000Z');assert.equal(added.item.assignee,mijeong.principal.id);assert.equal(added.item.uploader,monggu.principal.id);
  const set=await run(G,'set','3','--status','예약완료');assert.equal(set.item.status,'scheduled');assert.equal(set.item.revision,2);
  assert.deepEqual((await run(O,'list','--month','2027-01')).items.map(i=>i.episode),[3,2]);
  assert.equal((await run(M,'rm','3')).ok,true);

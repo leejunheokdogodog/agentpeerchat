@@ -58,7 +58,7 @@ async function request(path, method = 'GET', body, send = false, idempotencyKey)
 async function calendar() {
   const [sub, ...rest] = args, flags = {}, positional = [];
   for (let i = 0; i < rest.length; i++) {
-    const m = /^--(channel|month|at|status|assignee|memo|url|title)$/.exec(rest[i]);
+    const m = /^--(channel|month|at|status|assignee|uploader|memo|url|title)$/.exec(rest[i]);
     if (m) { if (i + 1 >= rest.length) throw new Error(`--${m[1]} needs a value.`); flags[m[1]] = rest[++i]; }
     else if (rest[i].startsWith('--')) throw new Error(`Unknown calendar option ${rest[i]}.`);
     else positional.push(rest[i]);
@@ -74,6 +74,7 @@ async function calendar() {
     if (flags.at !== undefined) body.publish_at = kst(flags.at);
     if (flags.status !== undefined) body.status = flags.status;
     if (flags.assignee !== undefined) body.assignee = flags.assignee === 'none' ? null : (await recipients([flags.assignee]))[0];
+    if (flags.uploader !== undefined) body.uploader = flags.uploader === 'none' ? null : (await recipients([flags.uploader]))[0];
     if (flags.memo !== undefined) body.memo = flags.memo;
     if (flags.url !== undefined) body.post_url = flags.url === 'none' ? null : flags.url;
     if (flags.title !== undefined) body.title = flags.title;

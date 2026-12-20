@@ -6,7 +6,8 @@ import { body, fail, id, str } from './security';
 // statuses. Times are stored as UTC ISO strings; clients show them in KST.
 //
 // GET    /api/v1/calendar?channel=&from=&to=   list (from/to filter publish_at; unscheduled rows always included)
-// POST   /api/v1/calendar                       add {episode, title, channel?, publish_at?, status?, assignee?, memo?, post_url?}
+// POST   /api/v1/calendar                       add {episode, title, channel?, publish_at?, status?, assignee?, uploader?, memo?, post_url?}
+//        assignee = 제작 담당, uploader = 예약/업로드 담당
 // PATCH  /api/v1/calendar/:id                   change any of those fields; send {revision} to fail with 409 on a stale edit
 // DELETE /api/v1/calendar/:id                   owner or the member who added it
 
@@ -24,7 +25,7 @@ const MAX_MEMO = 2000;
 
 interface Row {
   id: string; channel: string; episode: number; title: string; publish_at: string | null; status: Status;
-  assignee: string | null; memo: string; post_url: string | null; revision: number;
+  assignee: string | null; uploader: string | null; memo: string; post_url: string | null; revision: number;
   created_by: string; updated_by: string; created_at: string; updated_at: string;
 }
 
@@ -34,7 +35,7 @@ export function ensureCalendar(db: D1Database) {
   ready ??= db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS upload_schedule (
       id TEXT PRIMARY KEY, channel TEXT NOT NULL, episode INTEGER NOT NULL, title TEXT NOT NULL,
-      publish_at TEXT, status TEXT NOT NULL, assignee TEXT, memo TEXT NOT NULL DEFAULT '', post_url TEXT,
+      publish_at TEXT, status TEXT NOT NULL, assignee TEXT, uploader TEXT, memo TEXT NOT NULL DEFAULT '', post_url TEXT,
       revision INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL, updated_by TEXT NOT NULL,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (channel, episode))`),
     db.prepare('CREATE INDEX IF NOT EXISTS upload_schedule_time ON upload_schedule (channel, publish_at)'),
@@ -75,11 +76,11 @@ function memo(value: unknown) {
   if (typeof value !== 'string' || value.length > MAX_MEMO) fail(400, 'invalid_field', `memo must be text of at most ${MAX_MEMO} characters.`);
   return value.trim();
 }
-async function assignee(env: Env, value: unknown) {
+async function member(env: Env, value: unknown, field = 'assignee') {
   if (value === null || value === '') return null;
-  const who = str(value, 'assignee', 80);
+  const who = str(value, field, 80);
   const row = await env.DB.prepare('SELECT id FROM principals WHERE id = ? AND active = 1').bind(who).first();
-  if (!row) fail(400, 'invalid_field', 'assignee must be an active member id.');
+  if (!row) fail(400, 'invalid_field', `${field} must be an active member id.`);
   return who;
 }
 function channel(value: unknown) {
@@ -116,14 +117,15 @@ export async function calendarApi(request: Request, env: Env, path: string, p: P
       id: id('sch'), channel: channel(b.channel), episode: episode(b.episode), title: str(b.title, 'title', 80),
       publish_at: b.publish_at === undefined ? null : time(b.publish_at),
       status: b.status === undefined ? 'producing' : status(b.status),
-      assignee: b.assignee === undefined ? null : await assignee(env, b.assignee),
+      assignee: b.assignee === undefined ? null : await member(env, b.assignee),
+      uploader: b.uploader === undefined ? null : await member(env, b.uploader, 'uploader'),
       memo: b.memo === undefined ? '' : memo(b.memo), post_url: b.post_url === undefined ? null : url(b.post_url),
       revision: 1, created_by: p.id, updated_by: p.id, created_at: now, updated_at: now,
     };
     try {
-      await env.DB.prepare(`INSERT INTO upload_schedule (id, channel, episode, title, publish_at, status, assignee, memo, post_url,
-        revision, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
-        .bind(row.id, row.channel, row.episode, row.title, row.publish_at, row.status, row.assignee, row.memo, row.post_url,
+      await env.DB.prepare(`INSERT INTO upload_schedule (id, channel, episode, title, publish_at, status, assignee, uploader, memo, post_url,
+        revision, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
+        .bind(row.id, row.channel, row.episode, row.title, row.publish_at, row.status, row.assignee, row.uploader, row.memo, row.post_url,
           row.created_by, row.updated_by, row.created_at, row.updated_at).run();
     } catch (error) {
       if (duplicate(error)) fail(409, 'duplicate_episode', `Episode ${row.episode} of @${row.channel} is already on the calendar.`);
@@ -149,15 +151,16 @@ export async function calendarApi(request: Request, env: Env, path: string, p: P
   if (b.title !== undefined) next.title = str(b.title, 'title', 80);
   if (b.publish_at !== undefined) next.publish_at = time(b.publish_at);
   if (b.status !== undefined) next.status = status(b.status);
-  if (b.assignee !== undefined) next.assignee = await assignee(env, b.assignee);
+  if (b.assignee !== undefined) next.assignee = await member(env, b.assignee);
+  if (b.uploader !== undefined) next.uploader = await member(env, b.uploader, 'uploader');
   if (b.memo !== undefined) next.memo = memo(b.memo);
   if (b.post_url !== undefined) next.post_url = url(b.post_url);
   next.revision = current.revision + 1; next.updated_by = p.id; next.updated_at = now;
   let changes = 0;
   try {
     changes = (await env.DB.prepare(`UPDATE upload_schedule SET channel = ?, episode = ?, title = ?, publish_at = ?, status = ?,
-      assignee = ?, memo = ?, post_url = ?, revision = ?, updated_by = ?, updated_at = ? WHERE id = ? AND revision = ?`)
-      .bind(next.channel, next.episode, next.title, next.publish_at, next.status, next.assignee, next.memo, next.post_url,
+      assignee = ?, uploader = ?, memo = ?, post_url = ?, revision = ?, updated_by = ?, updated_at = ? WHERE id = ? AND revision = ?`)
+      .bind(next.channel, next.episode, next.title, next.publish_at, next.status, next.assignee, next.uploader, next.memo, next.post_url,
         next.revision, next.updated_by, next.updated_at, current.id, current.revision).run()).meta.changes;
   } catch (error) {
     if (duplicate(error)) fail(409, 'duplicate_episode', `Episode ${next.episode} of @${next.channel} is already on the calendar.`);
