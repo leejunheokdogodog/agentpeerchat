@@ -19,7 +19,7 @@
 .cal-toolbar h2 { font-size: 18px; margin: 0 4px }
 #tomato-calendar .cal-toolbar button[aria-pressed] { transition: none }
 .cal-toolbar div { display: flex; margin-left: auto }
-#tomato-calendar button { background: white; border: 1px solid var(--rule); border-radius: 6px; min-height: 36px; padding: 6px 12px; white-space: nowrap }
+#tomato-calendar button { background: var(--cal-surface, white); border: 1px solid var(--rule); border-radius: 6px; min-height: 36px; padding: 6px 12px; white-space: nowrap }
 #tomato-calendar button:hover { background: #f3f4f5 }
 #tomato-calendar .cal-primary, #tomato-calendar button[aria-pressed=true] { background: #26282c; color: white; border-color: #26282c }
 #tomato-calendar .cal-primary:hover { background: #45474a }
@@ -58,7 +58,7 @@
 #tomato-calendar form { display: grid; gap: 14px }
 #tomato-calendar label { display: grid; gap: 5px; font-size: 13px; min-width: 0 }
 #tomato-calendar .cal-undated { display: flex; align-items: center }
-#tomato-calendar :is(input:not([type=checkbox]),textarea,select) { width: 100%; min-width: 0; border: 1px solid #bfc4ca; padding: 8px; border-radius: 5px; font-size: 16px; background: white; color: var(--ink) }
+#tomato-calendar :is(input:not([type=checkbox]),textarea,select) { width: 100%; min-width: 0; border: 1px solid #bfc4ca; padding: 8px; border-radius: 5px; font-size: 16px; background: var(--cal-surface, white); color: var(--ink) }
 .cal-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
 #tomato-calendar footer { justify-content: end }
 #tomato-calendar [role=alert]:empty { display:none }
@@ -88,4 +88,22 @@
 @container (max-width: 369px) {
   .cal-toolbar h2 { font-size: 13px; margin: 0 1px }
   #tomato-calendar .cal-toolbar button { padding-inline: 6px }
+}
+
+@media (prefers-color-scheme: dark) {
+  #tomato-calendar {
+    color-scheme: dark;
+    --ink: #f0f1f2;
+    --rule: #484b50;
+    --sub: #b9bec6;
+    --today: #ff9082;
+    --cal-surface: #25272b;
+  }
+  #tomato-calendar, #tomato-calendar dialog { background: #181a1d; color: var(--ink) }
+  #tomato-calendar button:hover { background: #383b40 }
+  #tomato-calendar .cal-primary, #tomato-calendar button[aria-pressed=true] { background: #eceef1; color: #181a1d }
+  #tomato-calendar .cal-date[aria-current] { color: #181a1d }
+  #tomato-calendar .cal-day.outside { background: #202225; color: var(--sub) }
+  #tomato-calendar .cal-count:not([data-status=failed]), .cal-post, .cal-entry [data-status=scheduled] { color: #91caff }
+  .cal-entry [data-status=published] { color: #84d9bd }
 }
