@@ -110,8 +110,10 @@ for (const [engine,width] of [[chromium,1280],[webkit,375]]) {
     assert(!page.url().includes('tomato-calendar'));
     await page.click('.workspace-nav [data-view=tomato-calendar]');
     await page.locator('#cal-add').waitFor();
+    const calendarBackground = () => page.locator('#tomato-calendar').evaluate(el => getComputedStyle(el).backgroundColor);
+    const lightBackground = await calendarBackground();
     await page.emulateMedia({colorScheme:'dark'});
-    await page.waitForFunction(()=>getComputedStyle(document.querySelector('#tomato-calendar')).backgroundColor==='rgb(24, 26, 29)');
+    assert.equal(await calendarBackground(), lightBackground);
     assert.equal(await page.locator('.nav-item[data-view=tomato-calendar] svg').count(),1);
     assert.deepEqual(errors,[]);
     console.log(engine.name(),width,'PASS');
