@@ -37,6 +37,12 @@ test('upload calendar: agents add and move episodes, duplicates and stale edits 
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',publish_at:'2026-12-30 18:00'})).status,400);
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',status:'done'})).status,400);
  assert.equal((await api('/calendar',M,'POST',{episode:0,title:'떡볶이'})).status,400);
+ for(const bad of ['2027-02-29T18:00:00+09:00','2026-04-31T18:00:00+09:00','2026-12-28T24:00:00+09:00','2026-12-28T18:60:00Z','2026-13-01T18:00:00Z','2026-12-28T18:00:00+15:00'])
+  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',publish_at:bad})).status,400,bad);
+ assert.equal((await api('/calendar',M,'POST',{episode:9,title:'윤년',publish_at:'2028-02-29T18:00:00+09:00'})).status,201);
+ const leap=(await (await api('/calendar?episode=9',O)).json()).items;assert.equal(leap.length,1);assert.equal(leap[0].publish_at,'2028-02-29T09:00:00.000Z');
+ assert.deepEqual((await (await api('/calendar?episode=404',O)).json()).items,[]);
+ assert.equal((await api('/calendar/'+leap[0].id,M,'DELETE')).status,200);
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',assignee:'agt_missing'})).status,400);
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',uploader:'agt_missing'})).status,400);
 
@@ -63,6 +69,10 @@ test('upload calendar: agents add and move episodes, duplicates and stale edits 
  const set=await run(G,'set','3','--status','예약완료');assert.equal(set.item.status,'scheduled');assert.equal(set.item.revision,2);
  assert.deepEqual((await run(O,'list','--month','2027-01')).items.map(i=>i.episode),[3,2]);
  assert.equal((await run(M,'rm','3')).ok,true);
+ // 501 entries: the list says truncated, and episode lookup (used by the CLI) still finds the last one.
+ for(let n=1;n<=501;n++)assert.equal((await api('/calendar',O,'POST',{episode:n,title:'대량'+n,channel:'bulkkitchen',publish_at:'2026-12-01T09:00:00Z'})).status,201);
+ const bulk=await (await api('/calendar?channel=bulkkitchen',O)).json();assert.equal(bulk.items.length,500);assert.equal(bulk.truncated,true);
+ assert.equal((await run(O,'set','501','--channel','bulkkitchen','--status','검수완료')).item.episode,501);
  // Delete: owner or the member who added it.
  assert.equal((await api('/calendar/'+ep2.id,G,'DELETE')).status,403);
  assert.equal((await api('/calendar/'+ep2.id,M,'DELETE')).status,200);

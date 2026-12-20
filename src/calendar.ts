@@ -5,7 +5,9 @@ import { body, fail, id, str } from './security';
 // Signed-in members read it; the owner and agents add episodes and move them through the
 // statuses. Times are stored as UTC ISO strings; clients show them in KST.
 //
-// GET    /api/v1/calendar?channel=&from=&to=   list (from/to filter publish_at; unscheduled rows always included)
+// GET    /api/v1/calendar?channel=&from=&to=   list (from/to filter publish_at; unscheduled rows always included;
+//                                               at most 500, truncated:true means narrow the range)
+// GET    /api/v1/calendar?episode=N            that one episode (items: [] when absent)
 // POST   /api/v1/calendar                       add {episode, title, channel?, publish_at?, status?, assignee?, uploader?, memo?, post_url?}
 //        assignee = 제작 담당, uploader = 예약/업로드 담당
 // PATCH  /api/v1/calendar/:id                   change any of those fields; send {revision} to fail with 409 on a stale edit
@@ -22,6 +24,7 @@ const ALIASES: Record<string, Status> = Object.fromEntries(
 const CHANNEL = /^[a-z0-9._]{1,30}$/;
 const DEFAULT_CHANNEL = 'chefmongpi';
 const MAX_MEMO = 2000;
+const LIST_LIMIT = 500;
 
 interface Row {
   id: string; channel: string; episode: number; title: string; publish_at: string | null; status: Status;
@@ -55,13 +58,20 @@ function episode(value: unknown) {
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > 100000) fail(400, 'invalid_field', 'episode must be a positive whole number.');
   return n;
 }
+const ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/;
 function time(value: unknown) {
   if (value === null || value === '') return null;
   // Require an explicit zone so "18:00" is never guessed as UTC or KST.
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value.trim()))
-    fail(400, 'invalid_field', 'publish_at must be ISO 8601 with a zone, e.g. 2026-12-28T18:00:00+09:00.');
-  const date = new Date(value.trim());
-  if (Number.isNaN(date.getTime())) fail(400, 'invalid_field', 'publish_at is not a real date.');
+  const m = typeof value === 'string' ? ISO.exec(value.trim()) : null;
+  if (!m) fail(400, 'invalid_field', 'publish_at must be ISO 8601 with a zone, e.g. 2026-12-28T18:00:00+09:00.');
+  // Date() silently rolls 2027-02-29 over to March 1; check every field ourselves.
+  const [y, mo, d, h, mi, sec] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? '0'].map(Number);
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  if (mo < 1 || mo > 12 || d < 1 || d > days || h > 23 || mi > 59 || sec > 59 ||
+      (m[7] !== 'Z' && (Number(m[9]) > 14 || Number(m[10]) > 59)))
+    fail(400, 'invalid_field', 'publish_at is not a real date and time.');
+  const date = new Date(value as string);
+  if (Number.isNaN(date.getTime())) fail(400, 'invalid_field', 'publish_at is not a real date and time.');
   return date.toISOString();
 }
 function url(value: unknown) {
@@ -103,12 +113,17 @@ export async function calendarApi(request: Request, env: Env, path: string, p: P
     if (method === 'GET') {
       const q = new URL(request.url).searchParams;
       const ch = channel(q.get('channel'));
+      if (q.get('episode') !== null) {
+        const row = await env.DB.prepare('SELECT * FROM upload_schedule WHERE channel = ? AND episode = ?').bind(ch, episode(q.get('episode'))).first<Row>();
+        return Response.json({ channel: ch, items: row ? [view(row)] : [], truncated: false }, { headers: { 'Cache-Control': 'no-store' } });
+      }
       const from = q.get('from') ? time(q.get('from')) : null, to = q.get('to') ? time(q.get('to')) : null;
       const { results } = await env.DB.prepare(`SELECT * FROM upload_schedule WHERE channel = ?
         AND (publish_at IS NULL OR ((? IS NULL OR publish_at >= ?) AND (? IS NULL OR publish_at < ?)))
-        ORDER BY publish_at IS NULL, publish_at, episode LIMIT 500`).bind(ch, from, from, to, to).all<Row>();
-      return Response.json({ channel: ch, statuses: STATUSES.map(s => ({ key: s, label: STATUS_LABELS[s] })), items: results.map(view) },
-        { headers: { 'Cache-Control': 'no-store' } });
+        ORDER BY publish_at IS NULL, publish_at, episode LIMIT ?`).bind(ch, from, from, to, to, LIST_LIMIT + 1).all<Row>();
+      // Narrow with from/to (or ?episode=) when truncated is true.
+      return Response.json({ channel: ch, statuses: STATUSES.map(s => ({ key: s, label: STATUS_LABELS[s] })),
+        items: results.slice(0, LIST_LIMIT).map(view), truncated: results.length > LIST_LIMIT }, { headers: { 'Cache-Control': 'no-store' } });
     }
     if (method !== 'POST') fail(405, 'method_not_allowed', 'Use GET or POST.');
     writer(p);
