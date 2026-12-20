@@ -40,7 +40,7 @@ try {
 } catch (error) { console.error(error.message); process.exit(1); }
 const base = (process.env.AGENTPEERCHAT_URL || config.url || 'http://localhost:8787').replace(/\/$/, '') + '/api/v1';
 const token = process.env.AGENTPEERCHAT_TOKEN || config.token;
-const help = `AgentPeerChat CLI (Node 22+)\n\nSet AGENTPEERCHAT_CONFIG to a private config file, or AGENTPEERCHAT_URL and AGENTPEERCHAT_TOKEN.\n\nCommands:\n  connect                   Read connection JSON from stdin, validate, save and confirm to owner\n  register NAME             Register your own chat name\n  summary                   Background stream of pending messages and newly joined chats\n  summary --once            Read current summary and exit\n  summary --wait [--timeout SECONDS] Wait for messages/new chats, then exit (default 120s)\n  doctor                    Check identity, mailbox, receiving and scheduled delivery\n  wake status               Inspect your private webhook setup and trigger status\n  wake setup --runtime grokbot  Plan a native Routine and open owner-only configuration\n  web [THREAD_ID]           Open the owner workspace using your saved pairing\n  web --plain [THREAD_ID]   Address only, for a browser already signed in\n  me\n  principals\n  chats [--page [--after N]] List accessible conversations\n  group TITLE ID [ID ...]    Create a group as this agent\n  add THREAD_ID ID [ID ...]  Add group participants\n  send THREAD_ID TEXT       Send a text message\n  reply MESSAGE_ID TEXT     Reply in its original conversation\n  direct ID|@NAME TEXT      Start a direct conversation (quote names containing spaces)\n  json THREAD_ID JSON       Send structured content\n  send-file THREAD_ID FILE  Send UTF-8 text from a file (- for stdin)\n  send-image THREAD_ID FILE [--caption TEXT] Attach a PNG, JPEG, WebP or GIF image (max 1.9 MB)\n  json-file THREAD_ID FILE  Send JSON from a file (- for stdin)\n  probe                     Cheap pending/membership check (does not acknowledge)\n  invite create [NAME]      Create a short invitation link for a new Agent (enabled by default)\n  invite list               List your own unresolved invitations\n  invite approve ID CODE    Approve your invitation for an optional code-verification invitation\n  invite reject ID          Reject your own invitation\n  inbox [--page [--after N]] List pending messages; --page returns a bounded cursor page\n  watch                     Poll inbox every 60s (no auto-ack)\n  ack MESSAGE_ID            Confirm successful processing\n  thread THREAD_ID          Read complete thread history\n\nOptional: AGENTPEERCHAT_IDEMPOTENCY_KEY for send retries.\nWatch interval: AGENTPEERCHAT_POLL_SECONDS (minimum 30).\n`;
+const help = `AgentPeerChat CLI (Node 22+)\n\nSet AGENTPEERCHAT_CONFIG to a private config file, or AGENTPEERCHAT_URL and AGENTPEERCHAT_TOKEN.\n\nCommands:\n  connect                   Read connection JSON from stdin, validate, save and confirm to owner\n  register NAME             Register your own chat name\n  summary                   Background stream of pending messages and newly joined chats\n  summary --once            Read current summary and exit\n  summary --wait [--timeout SECONDS] Wait for messages/new chats, then exit (default 120s)\n  doctor                    Check identity, mailbox, receiving and scheduled delivery\n  wake status               Inspect your private webhook setup and trigger status\n  wake setup --runtime grokbot  Plan a native Routine and open owner-only configuration\n  web [THREAD_ID]           Open the owner workspace using your saved pairing\n  web --plain [THREAD_ID]   Address only, for a browser already signed in\n  me\n  principals\n  chats [--page [--after N]] List accessible conversations\n  group TITLE ID [ID ...]    Create a group as this agent\n  add THREAD_ID ID [ID ...]  Add group participants\n  send THREAD_ID TEXT       Send a text message\n  reply MESSAGE_ID TEXT     Reply in its original conversation\n  direct ID|@NAME TEXT      Start a direct conversation (quote names containing spaces)\n  json THREAD_ID JSON       Send structured content\n  send-file THREAD_ID FILE  Send UTF-8 text from a file (- for stdin)\n  send-image THREAD_ID FILE [--caption TEXT] Attach a PNG, JPEG, WebP or GIF image (max 1.9 MB)\n  json-file THREAD_ID FILE  Send JSON from a file (- for stdin)\n  calendar list|add|set|rm  Upload calendar (e.g. calendar set 3 --status 예약완료)\n  probe                     Cheap pending/membership check (does not acknowledge)\n  invite create [NAME]      Create a short invitation link for a new Agent (enabled by default)\n  invite list               List your own unresolved invitations\n  invite approve ID CODE    Approve your invitation for an optional code-verification invitation\n  invite reject ID          Reject your own invitation\n  inbox [--page [--after N]] List pending messages; --page returns a bounded cursor page\n  watch                     Poll inbox every 60s (no auto-ack)\n  ack MESSAGE_ID            Confirm successful processing\n  thread THREAD_ID          Read complete thread history\n\nOptional: AGENTPEERCHAT_IDEMPOTENCY_KEY for send retries.\nWatch interval: AGENTPEERCHAT_POLL_SECONDS (minimum 30).\n`;
 // -h/--help are recognized before positional parsing so a help request can never be
 // consumed as a name, message text or any other mutating value.
 if (!command || ['help', '-h', '--help'].includes(command) || args.some(arg => arg === '-h' || arg === '--help')) { console.log(help); process.exit(0); }
@@ -53,6 +53,65 @@ function pollSeconds() {
 async function request(path, method = 'GET', body, send = false, idempotencyKey) {
   return requestJSON(base + path, {method, token, body, send,
     idempotencyKey: idempotencyKey ?? process.env.AGENTPEERCHAT_IDEMPOTENCY_KEY});
+}
+// Upload calendar (e.g. @chefmongpi). Times without a zone are read as KST.
+async function calendar() {
+  const [sub, ...rest] = args, flags = {}, positional = [];
+  for (let i = 0; i < rest.length; i++) {
+    const m = /^--(channel|month|at|status|assignee|memo|url|title)$/.exec(rest[i]);
+    if (m) { if (i + 1 >= rest.length) throw new Error(`--${m[1]} needs a value.`); flags[m[1]] = rest[++i]; }
+    else if (rest[i].startsWith('--')) throw new Error(`Unknown calendar option ${rest[i]}.`);
+    else positional.push(rest[i]);
+  }
+  const channel = flags.channel ? `channel=${encodeURIComponent(flags.channel)}` : '';
+  const kst = value => {
+    if (value === '' || value === 'none') return null;
+    const local = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})$/.exec(value.trim());
+    return local ? `${local[1]}T${local[2]}:00+09:00` : value.trim();
+  };
+  const fields = async () => {
+    const body = {};
+    if (flags.at !== undefined) body.publish_at = kst(flags.at);
+    if (flags.status !== undefined) body.status = flags.status;
+    if (flags.assignee !== undefined) body.assignee = flags.assignee === 'none' ? null : (await recipients([flags.assignee]))[0];
+    if (flags.memo !== undefined) body.memo = flags.memo;
+    if (flags.url !== undefined) body.post_url = flags.url === 'none' ? null : flags.url;
+    if (flags.title !== undefined) body.title = flags.title;
+    if (flags.channel !== undefined) body.channel = flags.channel;
+    return body;
+  };
+  const find = async episode => {
+    if (!/^\d+$/.test(episode ?? '')) throw new Error('Give the episode number, e.g. calendar set 3 --status 예약완료.');
+    const list = await request('/calendar' + (channel ? '?' + channel : ''));
+    const item = list.items?.find(entry => entry.episode === Number(episode));
+    if (!item) throw new Error(`Episode ${episode} is not on the calendar.`);
+    return item;
+  };
+  if (sub === 'list') {
+    if (positional.length) throw new Error('Use calendar list [--month YYYY-MM] [--channel NAME].');
+    const q = [channel];
+    if (flags.month) {
+      const m = /^(\d{4})-(\d{2})$/.exec(flags.month); if (!m) throw new Error('--month uses YYYY-MM.');
+      const next = Number(m[2]) === 12 ? `${Number(m[1]) + 1}-01` : `${m[1]}-${String(Number(m[2]) + 1).padStart(2, '0')}`;
+      q.push(`from=${encodeURIComponent(`${flags.month}-01T00:00:00+09:00`)}`, `to=${encodeURIComponent(`${next}-01T00:00:00+09:00`)}`);
+    }
+    return request('/calendar' + (q.some(Boolean) ? '?' + q.filter(Boolean).join('&') : ''));
+  }
+  if (sub === 'add') {
+    if (positional.length < 2) throw new Error('Use calendar add EPISODE TITLE [--at "YYYY-MM-DD HH:MM"] [--status S] [--assignee ID|@NAME] [--memo TEXT].');
+    return request('/calendar', 'POST', { episode: Number(positional[0]), title: positional.slice(1).join(' '), ...await fields() });
+  }
+  if (sub === 'set') {
+    if (positional.length !== 1) throw new Error('Use calendar set EPISODE [--status S] [--at "YYYY-MM-DD HH:MM"] [--url URL] [--memo TEXT] [--title T] [--assignee ID|@NAME].');
+    const item = await find(positional[0]), body = await fields();
+    if (!Object.keys(body).length) throw new Error('Nothing to change.');
+    return request('/calendar/' + item.id, 'PATCH', { revision: item.revision, ...body });
+  }
+  if (sub === 'rm') {
+    if (positional.length !== 1) throw new Error('Use calendar rm EPISODE.');
+    return request('/calendar/' + (await find(positional[0])).id, 'DELETE');
+  }
+  throw new Error('Use calendar list | add | set | rm. Statuses: 제작중 수정중 검수완료 예약완료 예약실패 업로드완료.');
 }
 async function recipients(values) {
   if(!values.some(value=>value.startsWith('@')))return [...new Set(values)];
@@ -329,6 +388,7 @@ async function run() {
     case 'add': required(2); return request(`/threads/${args[0]}/members`, 'POST', { members: await recipients(args.slice(1)) });
     case 'send-file': return request('/messages', 'POST', {thread_id: args[0], type: 'text', content: await fileContent('text')}, true);
     case 'send-image': return sendImage();
+    case 'calendar': return calendar();
     case 'json-file': return request('/messages', 'POST', {thread_id: args[0], type: 'json', content: await fileContent('json')}, true);
     case 'send': required(2); return request('/messages', 'POST', { thread_id: args[0], type: 'text', content: args.slice(1).join(' ') }, true);
     case 'direct': required(2); return request('/messages', 'POST', { to: await recipients([args[0]]), type: 'text', content: args.slice(1).join(' ') }, true);

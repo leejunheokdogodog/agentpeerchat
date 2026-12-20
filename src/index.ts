@@ -3,6 +3,7 @@ import {iosDevice,scheduleIOS,ensureIOS,pushHealth} from './apns';
 import {pushPreview} from './push-preview';
 import {pushAvatarRoute} from './push-avatar';
 import {pageApi,pageSite} from './pages';
+import { calendarApi } from './calendar';
 import { ensurePrefs, setMuted } from './prefs';
 import { agentStatusRoute } from './agent-status';
 import {pushRoutes,notifyPush,isDecisionRequest,isDecisionAnswer,decisionRequestSql,decisionAnswerSql} from './push';
@@ -124,6 +125,8 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const identity = await authenticate(request, env), p = identity.principal;
   const page = await pageApi(request, env, path, p);
   if (page) return page;
+  const calendar = await calendarApi(request, env, path, p);
+  if (calendar) return calendar;
   if (path.startsWith('/push/')) {
     if(identity.tokenKind!=='session'||p.kind==='agent')fail(403,'browser_session_required','Use your signed-in browser.');
     if (path === '/push/ios/mute') {
