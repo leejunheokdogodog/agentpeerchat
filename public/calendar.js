@@ -35,7 +35,7 @@ export function createCalendar(root, api, state) {
     anchor = today();
     root.innerHTML = `
       <div class="cal-header">
-        <div><h1>영상 업로드 캘린더</h1><p>@chefmongpi · 월·수·금 18:00 / 21:00 KST</p></div>
+        <div><h1>영상 업로드 캘린더</h1><p>@chefmongpi · 매일 1편 · 18:00 / 21:00 KST 교차</p></div>
         <button class="cal-primary" id="cal-add">+ 일정 추가</button>
       </div>
       <div class="cal-toolbar">
