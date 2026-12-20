@@ -76,17 +76,32 @@ export function createCalendar(root, api, state) {
     const token = ++request;
     const info = find('[role=status]');
     try {
-      const query = new URLSearchParams({
-        from: new Date(isoDay(start)+'T00:00:00+09:00').toISOString(),
-        to: new Date(isoDay(end + (7-weekday(end))%7*DAY)+'T00:00:00+09:00').toISOString()
-      });
-      const {items:uploads} = await api(endpoint+'?'+query);
+      const fetchRange = (from, to) => api(endpoint+'?'+new URLSearchParams({
+        from: new Date(isoDay(from)+'T00:00:00+09:00').toISOString(),
+        to: new Date(isoDay(to)+'T00:00:00+09:00').toISOString()
+      }));
+      const limit = end + (7-weekday(end))%7*DAY;
+      const result = await fetchRange(start, limit);
+      let {items:uploads, truncated} = result;
+      // Undated rows recur in every subrange. Retry once at a finer granularity.
+      if (truncated && uploads.some(row => row.publish_at)) {
+        const unique = new Map();
+        const step = weekly ? DAY : 7*DAY;
+        truncated = false;
+        for (let day=start; day<limit; day+=step) {
+          if (token !== request) return;
+          const part = await fetchRange(day, day+step);
+          for (const row of part.items) unique.set(row.id, row);
+          if (part.truncated) truncated = true;
+        }
+        uploads = [...unique.values()];
+      }
       if (token !== request) return;
       rows = uploads.filter(row => row.channel === 'chefmongpi')
         .sort((a,b) => ((a.publish_at ? Date.parse(a.publish_at) : Infinity) - (b.publish_at ? Date.parse(b.publish_at) : Infinity)) || a.episode - b.episode);
       render();
       const count = rows.filter(row => row.publish_at).length;
-      info.textContent = '화면 내 일정 '+count+'건 · 저장해도 인스타그램에 예약되지 않습니다.';
+      info.textContent = (truncated ? '조회 한도로 일부 일정만 표시됩니다. ' : '') + '화면 내 일정 '+count+'건 · 저장해도 인스타그램에 예약되지 않습니다.';
     } catch (err) {
       if (token === request) info.textContent = '최신 일정을 불러오지 못했습니다. 새로고침해 주세요.';
     }

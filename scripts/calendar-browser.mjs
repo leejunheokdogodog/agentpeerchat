@@ -39,7 +39,21 @@ for (const [engine,width] of [[chromium,1280],[webkit,375]]) {
     assert.equal(link.path,'/#tomato-calendar');
     const list = async () => (await api('calendar',undefined,'GET')).items;
     await api('calendar',{episode:1,title:'김치볶음밥',status:'revising',memo:'검수'});
+    let ranges = 0;
+    await page.route('**/api/v1/calendar?*', async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      ranges++;
+      await route.fulfill({response, json:{...data,truncated:ranges===1 || ranges===2}});
+    });
+    // A full month is retried by week. Every week also returns the undated entry.
+    await api('calendar',{episode:99,title:'범위 확인',publish_at:new Date().toISOString()});
     await page.goto(base+link.path);
+    await page.locator('#tomato-calendar [role=status]:has-text("조회 한도")').waitFor();
+    assert(ranges >= 5);
+    assert.equal(await page.locator('.cal-pending .cal-entry').count(),1);
+    await page.unroute('**/api/v1/calendar?*');
+    await api('calendar/'+(await list()).find(item=>item.episode===99).id,undefined,'DELETE');
     await page.locator('#cal-add').waitFor();
     await page.locator('.cal-pending .cal-entry').click();
     await page.uncheck('[name=pending]');
