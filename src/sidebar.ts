@@ -5,7 +5,12 @@ export async function sidebar(request: Request, env: Env, id: string) {
   if (request.method === 'GET') {
     const row = await env.DB.prepare('SELECT revision, items FROM ios_sidebar WHERE principal_id = ?')
       .bind(id).first<{revision:number;items:string}>();
-    return {revision:row?.revision ?? 0, items:row && row.revision > 0 ? JSON.parse(row.items) : [{title:'대화방',path:'/#tomato-rooms'},{title:'AI 멤버',path:'/#tomato-members'},{title:'설정',path:'/#tomato-settings'},{title:'토마토 정보',path:'/#tomato-about'}]};
+    const items: {title:string;path:string}[] = row && row.revision > 0 ? JSON.parse(row.items) : [{title:'대화방',path:'/#tomato-rooms'},{title:'AI 멤버',path:'/#tomato-members'},{title:'설정',path:'/#tomato-settings'},{title:'토마토 정보',path:'/#tomato-about'}];
+    // Do not change the contents or revision of a saved custom menu.
+    if (!row?.revision) {
+      items.push({title:'영상 업로드 캘린더',path:'/#tomato-calendar'});
+    }
+    return {revision:row?.revision ?? 0, items};
   }
   if (request.method !== 'PUT') fail(405,'method_not_allowed','Use GET or PUT.');
   const {revision, items} = await body(request);

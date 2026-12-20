@@ -1,3 +1,4 @@
+import {createCalendar} from './calendar.js';
 import {createAppExperience,createPushClient} from './pwa.js';
 import {createDecisions,decisionAnswer,focusMessage,isDecision} from './decisions.js';
 import {answerBundle,answersFor,conclusionBoard,foldBubble,latestConclusion,unreadStart} from './digest.js';
@@ -48,7 +49,9 @@ async function allPages(path, initial = '0') {
   do { last = await api(`${path}${path.includes('?') ? '&' : '?'}after=${cursor}&limit=100`); items.push(...last.items); cursor = last.next_cursor; } while (last.has_more);
   return { items, next_cursor: cursor, last };
 }
+const calendar = createCalendar($('#tomato-calendar'), api, state);
 function authMode(mode) {
+  calendar.close();
   chatSync.stop();
   receivingPage.reset();browserEvents.stop();notifications.stop();state.presence.clear();state.presenceAt=0;state.presenceAttempt=0;
   state.authMode = mode;
@@ -153,6 +156,8 @@ async function enter() {
   document.querySelectorAll('.owner-only').forEach(node => { node.hidden = state.me.kind !== 'owner'; });
   if (state.view === 'receiving' && state.me.kind !== 'owner') showView('conversations');
   composer.identity(state.me.id);notifications.start(state.me);await chatSync.start();browserEvents.start();pushClient.defaultMode(state.me.kind==='owner'?'decisions':'all');$('#push-decisions-only').checked=pushClient.mode()==='decisions';void pushClient.restore();
+  if(location.hash === '#tomato-calendar') { showView('tomato-calendar'); return; }
+  if(state.view === 'tomato-calendar') showView('conversations');
   if(!state.pendingThread&&!state.selected)try{const saved=localStorage.getItem('agentpeerchat.last-thread.'+state.me.id);if(state.threads.some(t=>t.id===saved))state.pendingThread=saved;}catch{}
   if (state.view === 'receiving' && state.me.kind === 'owner') receivingPage.start();
   await consumePendingThread();
@@ -281,8 +286,15 @@ $('#logout').addEventListener('click', async () => {
 function showView(view) {
   if (view === 'receiving' && state.me?.kind !== 'owner') return;
   state.view = view; $('.skip-link').href = `#${view}`; toggleMenu(false);
-  for (const name of ['conversations', 'network', 'access', 'receiving']) $(`#${name}`).hidden = name !== view;
+  for (const name of ['conversations', 'network', 'access', 'receiving', 'tomato-calendar']) $(`#${name}`).hidden = name !== view;
   document.querySelectorAll('[data-view]').forEach(button => { const active = button.dataset.view === view; button.classList.toggle('active', active); button.setAttribute('aria-current', active ? 'page' : 'false'); });
+  if (view === 'tomato-calendar') {
+    history.replaceState(null, '', location.pathname + location.search + '#tomato-calendar');
+    calendar.open();
+  } else {
+    calendar.close();
+    if (location.hash === '#tomato-calendar') history.replaceState(null, '', location.pathname + location.search);
+  }
   if (view === 'access') loadAccess().catch(error => toast(error.message));
   if (view === 'receiving') receivingPage.start(); else receivingPage.stop();
 }
@@ -867,6 +879,7 @@ async function redeemOwnerLogin(code, target) {
 }
 window.addEventListener('hashchange',()=>{
  receivingPage.clearSecrets();
+ if (location.hash === '#tomato-calendar' && state.me) { showView('tomato-calendar'); return; }
  const params=new URLSearchParams(location.hash.slice(1));
  if(params.has('access_key')||params.has('invite')||params.has('agent-invite')||params.has('owner-login')){
   chatSync.stop();$('#shell').hidden=true;$('#boot-state').hidden=false;

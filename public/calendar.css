@@ -1,0 +1,91 @@
+#tomato-calendar {
+  --rule: #dedfe2;
+  --sub: #595e66;
+  --today: #bc3526;
+  padding: clamp(14px, 3vw, 40px);
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.cal-header, .cal-toolbar, .cal-meta, #tomato-calendar footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cal-header, .cal-meta { justify-content: space-between }
+.cal-header h1 { font-size: clamp(19px, 3vw, 26px) }
+#tomato-calendar p, .cal-meta { font-size: 13px; color: var(--sub); line-height: 1.5 }
+.cal-header p { margin-top: 6px }
+.cal-toolbar { margin: 26px 0 8px }
+.cal-toolbar h2 { font-size: 18px; margin: 0 4px }
+#tomato-calendar .cal-toolbar button[aria-pressed] { transition: none }
+.cal-toolbar div { display: flex; margin-left: auto }
+#tomato-calendar button { background: white; border: 1px solid var(--rule); border-radius: 6px; min-height: 36px; padding: 6px 12px; white-space: nowrap }
+#tomato-calendar button:hover { background: #f3f4f5 }
+#tomato-calendar .cal-primary, #tomato-calendar button[aria-pressed=true] { background: #26282c; color: white; border-color: #26282c }
+#tomato-calendar .cal-primary:hover { background: #45474a }
+#tomato-calendar #cal-refresh { border: none; padding-inline: 4px; text-decoration: underline; text-underline-offset: 3px }
+.cal-grid { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); border-left: 1px solid var(--rule); border-top: 1px solid var(--rule) }
+.cal-label, .cal-day { padding: 7px; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule) }
+.cal-label { font-size: 12px; font-weight: 600; color: var(--sub); text-align: center }
+.cal-day { min-height: 108px }
+.cal-day.outside { background: #f8f9fa; color: #73777e }
+#tomato-calendar .cal-date { min-height: 28px; min-width: 28px; padding: 4px; border: 0; background: transparent; font-size: 13px }
+#tomato-calendar .cal-date[aria-current] { background: var(--today); color: white; border-radius: 16px }
+#tomato-calendar .cal-entry {
+  width: 100%; display: grid; grid-template-columns: 55px 2fr 95px 1.5fr 3fr;
+  gap: 5px; padding: 10px 6px; text-align: left; align-items: center;
+  border: none; border-radius: 0; border-top: 1px solid var(--rule); font-size: 13px;
+}
+.cal-entry > * { overflow: hidden; text-overflow: ellipsis }
+.cal-entry span { font-size: 12px; color: var(--sub) }
+.cal-entry .cal-state::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 2px }
+.cal-entry [data-status=failed], #tomato-calendar [role=alert] { color: var(--today) }
+.cal-entry [data-status=scheduled] { color: #175c91 }
+.cal-entry [data-status=published] { color: #17634a }
+#tomato-calendar .cal-grid:not(.weekly) .cal-entry { grid-template-columns: 1fr; margin-top: 4px; padding: 5px; gap: 3px }
+.cal-grid:not(.weekly) .cal-entry strong { white-space: normal; overflow-wrap: anywhere }
+.cal-grid.weekly { grid-template-columns: auto }
+.weekly .cal-day { display: grid; grid-template-columns: 88px 1fr; align-items: start; min-height: 68px }
+.weekly .cal-entry { grid-column: 2 }
+.weekly .cal-entry:nth-child(2) { border-top: none!important }
+.cal-post { display: block; padding: 5px 6px; font-size: 12px; color: #175c91; text-decoration: underline }
+.weekly .cal-post { grid-column: 2 }
+.cal-count::before { content: ''; display: inline-block; width: 5px; height: 5px; margin-right: 2px; border-radius: 50%; background: var(--sub); vertical-align: 2px }
+#tomato-calendar .cal-count[data-status=failed] { color: var(--today) }
+.cal-count[data-status=failed]::before { background: var(--today) }
+.cal-count, .cal-agenda { display: none }
+#tomato-calendar h3 { font-size: 14px; margin: 24px 0 10px }
+#tomato-calendar form { display: grid; gap: 14px }
+#tomato-calendar label { display: grid; gap: 5px; font-size: 13px; min-width: 0 }
+#tomato-calendar .cal-undated { display: flex; align-items: center }
+#tomato-calendar :is(input:not([type=checkbox]),textarea,select) { width: 100%; min-width: 0; border: 1px solid #bfc4ca; padding: 8px; border-radius: 5px; font-size: 16px; background: white; color: var(--ink) }
+.cal-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
+#tomato-calendar footer { justify-content: end }
+#tomato-calendar [role=alert]:empty { display:none }
+@container (max-width: 780px) {
+  .cal-agenda { display: block }
+  .cal-grid:not(.weekly) .cal-day { padding: 2px; text-align: center; min-height: 54px }
+  #tomato-calendar .cal-grid:not(.weekly) :is(.cal-entry,.cal-post) { display:none }
+  .cal-count { display:block; font-size:12px; font-weight:600 }
+  #tomato-calendar .cal-entry { grid-template-columns: 50px 1fr auto }
+  .cal-who { grid-column: 2 }
+  .cal-note { grid-column: 2/-1 }
+  .weekly .cal-day { grid-template-columns: 1fr }
+  .weekly .cal-date { justify-self: start }
+  .weekly .cal-entry, .weekly .cal-post { grid-column: 1 }
+  .cal-toolbar { gap: 3px; flex-wrap: wrap }
+  #tomato-calendar .cal-toolbar button { padding: 5px 8px; font-size: 13px }
+  .cal-toolbar h2 { font-size: 15px }
+  .cal-meta, .cal-header p { font-size: 11px }
+}
+@media(max-width: 480px) {
+  #tomato-calendar dialog { padding: 16px }
+  #tomato-calendar .cal-primary { font-size: 13px; padding: 6px 8px }
+}
+.workspace-nav [data-view="tomato-calendar"]:is(.active,:hover) { color: #1672ae }
+#tomato-calendar .cal-count { padding: 0; max-width:100%; overflow:hidden; min-height: 22px; margin: auto; border: 0; color: #175c91; background: transparent }
+.cal-entry .cal-who { white-space: normal; overflow-wrap: anywhere }
+@container (max-width: 369px) {
+  .cal-toolbar h2 { font-size: 13px; margin: 0 1px }
+  #tomato-calendar .cal-toolbar button { padding-inline: 6px }
+}
