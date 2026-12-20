@@ -68,7 +68,7 @@ function time(value: unknown) {
   const [y, mo, d, h, mi, sec] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? '0'].map(Number);
   const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   if (mo < 1 || mo > 12 || d < 1 || d > days || h > 23 || mi > 59 || sec > 59 ||
-      (m[7] !== 'Z' && (Number(m[9]) > 14 || Number(m[10]) > 59)))
+      (m[7] !== 'Z' && (Number(m[10]) > 59 || Number(m[9]) * 60 + Number(m[10]) > 14 * 60)))
     fail(400, 'invalid_field', 'publish_at is not a real date and time.');
   const date = new Date(value as string);
   if (Number.isNaN(date.getTime())) fail(400, 'invalid_field', 'publish_at is not a real date and time.');

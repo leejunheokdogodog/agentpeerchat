@@ -37,7 +37,7 @@ test('upload calendar: agents add and move episodes, duplicates and stale edits 
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',publish_at:'2026-12-30 18:00'})).status,400);
  assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',status:'done'})).status,400);
  assert.equal((await api('/calendar',M,'POST',{episode:0,title:'떡볶이'})).status,400);
- for(const bad of ['2027-02-29T18:00:00+09:00','2026-04-31T18:00:00+09:00','2026-12-28T24:00:00+09:00','2026-12-28T18:60:00Z','2026-13-01T18:00:00Z','2026-12-28T18:00:00+15:00'])
+ for(const bad of ['2027-02-29T18:00:00+09:00','2026-04-31T18:00:00+09:00','2026-12-28T24:00:00+09:00','2026-12-28T18:60:00Z','2026-13-01T18:00:00Z','2026-12-28T18:00:00+15:00','2026-12-28T18:00:00+14:01','2026-12-28T18:00:00-14:30'])
   assert.equal((await api('/calendar',M,'POST',{episode:3,title:'떡볶이',publish_at:bad})).status,400,bad);
  assert.equal((await api('/calendar',M,'POST',{episode:9,title:'윤년',publish_at:'2028-02-29T18:00:00+09:00'})).status,201);
  const leap=(await (await api('/calendar?episode=9',O)).json()).items;assert.equal(leap.length,1);assert.equal(leap[0].publish_at,'2028-02-29T09:00:00.000Z');
